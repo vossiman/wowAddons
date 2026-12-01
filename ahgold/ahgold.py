@@ -16,6 +16,7 @@ API = "https://auctionhouse.tk.gg/api"
 CUT = 0.95
 TZ = ZoneInfo("Europe/Vienna")
 MARKUPS = (0.08, 0.12, 0.16, 0.20, 0.25, 0.30, 0.40)
+ADDONS = Path.home() / "Games/battlenet/drive_c/Program Files (x86)/World of Warcraft/_forever_/Interface/AddOns"
 GATHER_SUBS = ("Herb", "Metal & Stone", "Leather", "Cloth", "Elemental", "Cooking")
 DAY_MS = 24 * 3600 * 1000
 
@@ -47,7 +48,7 @@ def market(house, max_age_s=1800):
     for it in d["items"]:
         row = dict(zip(d["f"], it["o"]))
         row.update(id=it["id"], name=it["name"], cls=it.get("cls"), sub=it.get("sub"), lvl=it.get("lvl") or 0,
-                   commodity=it.get("nc") != 1)
+                   commodity=it.get("nc") != 1, sell=it.get("sell") or 0, s=it.get("s"))
         rows.append(row)
     return d["house"], rows
 
@@ -190,6 +191,26 @@ def cmd_crafts(args):
               f"{profit / cost * 100:>6.0f}% {sold:>9.0f} {week_change(product):>6}")
 
 
+def cmd_dropdb(args):
+    import dropdb
+    out = dropdb.build(data_dir())
+    print(f"{len(out['mobs'])} mobs and {len(out['items'])} items written to {data_dir() / 'drops.json'}")
+
+
+def cmd_export(args):
+    import dropdb
+    import export
+    drops_path, skills_path = data_dir() / "drops.json", data_dir() / "recipe_skill.json"
+    drops = json.loads(drops_path.read_text()) if drops_path.exists() else dropdb.build(data_dir())
+    skills = json.loads(skills_path.read_text()) if skills_path.exists() else {}
+    house, rows = market(args.house, max_age_s=1800)
+    faction = "H" if house["faction"] == "horde" else "A"
+    target, prices, farms, crafts = export.write_addon(
+        Path(args.addons), args.house, house["snapshot"], rows, drops, fetch("recipes", 24 * 3600), skills,
+        faction, args.kph)
+    print(f"{prices} prices, {farms} farm spots, {crafts} recipes written to {target}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--house", default="eu-2-113", help="market key, default EU PvP Horde")
@@ -213,6 +234,11 @@ def main():
     p.add_argument("--min-sold", type=float, default=20)
     p.add_argument("--top", type=int, default=25)
     p.set_defaults(fn=cmd_crafts)
+    sub.add_parser("dropdb", help="rebuild the drop table from the open vanilla databases").set_defaults(fn=cmd_dropdb)
+    p = sub.add_parser("export", help="write prices, farm spots and recipes into the AHGoldData addon")
+    p.add_argument("--addons", default=os.environ.get("AHGOLD_ADDONS", str(ADDONS)))
+    p.add_argument("--kph", type=int, default=80, help="kills per hour used to rank farm spots")
+    p.set_defaults(fn=cmd_export)
     args = ap.parse_args()
     args.fn(args)
 

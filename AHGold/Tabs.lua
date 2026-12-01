@@ -1,0 +1,126 @@
+local _, NS = ...
+
+local P, F, R = NS.P, NS.F, NS.R
+local LONGEST_DURATION = 3 -- 24 hours on Forever
+
+NS.Tabs = {}
+
+local function ahOpen()
+    return AuctionHouseFrame and AuctionHouseFrame:IsShown()
+end
+
+-- Must run straight from a button click: the game only accepts a post from a hardware event.
+local function postCommodity(entry, unitPrice)
+    if not ahOpen() then return NS.Print("open the auction house first") end
+    if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
+        return NS.Print("the auction house is busy, click again in a moment")
+    end
+    local location = ItemLocation:CreateFromBagAndSlot(entry.bag, entry.slot)
+    if not C_Item.DoesItemExist(location) or not C_AuctionHouse.IsSellItemValid(location, false) then
+        return NS.Print("that item cannot be auctioned")
+    end
+    if C_AuctionHouse.GetItemCommodityStatus(location) ~= Enum.ItemCommodityStatus.Commodity then
+        return NS.Print("only stackable goods are posted with one click, sell gear by hand")
+    end
+    local quantity = C_AuctionHouse.GetAvailablePostCount(location)
+    if not quantity or quantity < 1 then return NS.Print("nothing left to post") end
+    if C_AuctionHouse.PostCommodity(location, LONGEST_DURATION, quantity, unitPrice) then
+        local sell = AuctionHouseFrame.CommoditiesSellFrame
+        if sell and sell.CachePendingPost then sell:CachePendingPost(location, LONGEST_DURATION, quantity, unitPrice) end
+    end
+    NS.Print(string.format("posting %d x %s at %s each", quantity, entry.link or "item", NS.Money(unitPrice)))
+end
+
+local function bagItems()
+    local byID, list = {}, {}
+    for bag = 0, 5 do
+        for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
+            local info = C_Container.GetContainerItemInfo(bag, slot)
+            if info and info.itemID and not info.isBound then
+                local entry = byID[info.itemID]
+                if not entry then
+                    entry = { id = info.itemID, count = 0, link = info.hyperlink, bag = bag, slot = slot }
+                    byID[info.itemID] = entry
+                    list[#list + 1] = entry
+                end
+                entry.count = entry.count + (info.stackCount or 1)
+            end
+        end
+    end
+    return list
+end
+
+function NS.Tabs.Sell()
+    local rows, total = {}, 0
+    for _, entry in ipairs(bagItems()) do
+        local p = NS.Price(entry.id)
+        if p and p[P.COMMODITY] == 1 then
+            local post = p[P.POST]
+            local row = { left = string.format("%s x%d", entry.link or entry.id, entry.count), sort = post * entry.count }
+            if p[P.VENDOR] >= post * NS.CUT then
+                row.right = "vendor it: " .. NS.Money(p[P.VENDOR] * entry.count)
+                row.sort = p[P.VENDOR] * entry.count
+            else
+                row.right = string.format("%s each = %s", NS.Money(post), NS.Money(post * entry.count))
+                row.tip = string.format("Lowest now %s, %d sold per day.\nPosts your whole stack for 24 hours.",
+                    NS.Money(p[P.LOW]), p[P.SOLD])
+                row.action, row.actionText = function() postCommodity(entry, post) end, "Post"
+                total = total + post * entry.count * NS.CUT
+            end
+            rows[#rows + 1] = row
+        end
+    end
+    table.sort(rows, function(a, b) return a.sort > b.sort end)
+    local age = NS.DataAgeMinutes()
+    local header = string.format("Bags are worth %s after the cut. Prices are %s min old.", NS.Money(total), age or "?")
+    if age and age > 90 then header = header .. " |cffff4040Run the export.|r" end
+    if not ahOpen() then header = header .. " Open the auction house to post." end
+    return rows, header
+end
+
+function NS.Tabs.Farm()
+    local data, rows = NS.Data(), {}
+    if not data then return rows, "No data." end
+    local level, zone = UnitLevel("player"), GetRealZoneText()
+    local kph, skinner = AHGoldDB.kph, NS.Skills()["Skinning"] ~= nil
+    for _, f in ipairs(data.farms) do
+        if f[F.HI] <= level + 2 and f[F.LO] >= level - 7 and (not AHGoldDB.zoneOnly or f[F.ZONE] == zone) then
+            local perKill = f[F.LOOT] + (skinner and f[F.SKIN] or 0)
+            local rate = math.min(kph, f[F.CAP])
+            rows[#rows + 1] = {
+                sort = perKill * rate,
+                left = string.format("%s |cff999999(%d-%d)|r %s", f[F.NAME], f[F.LO], f[F.HI], f[F.ZONE]),
+                right = NS.Money(perKill * rate) .. "/h",
+                tip = string.format("%s per kill at %d kills per hour.\nDrops: %s%s", NS.Money(perKill), rate, f[F.TOP],
+                    (not skinner and f[F.SKIN] > 0) and ("\nWith skinning: +" .. NS.Money(f[F.SKIN]) .. " per kill") or ""),
+            }
+        end
+    end
+    table.sort(rows, function(a, b) return a.sort > b.sort end)
+    return rows, NS.SessionText() .. string.format("  |cff999999(level %d, %d kills/h)|r", level, kph)
+end
+
+function NS.Tabs.Craft()
+    local data, rows = NS.Data(), {}
+    if not data then return rows, "No data." end
+    local skills = NS.Skills()
+    for _, r in ipairs(data.recipes) do
+        local mine = skills[r[R.PROF]]
+        if r[R.PROFIT] > 0 and r[R.SOLD] >= 20 and (mine or not AHGoldDB.mineOnly) then
+            local need = r[R.SKILL] > 0 and tostring(r[R.SKILL]) or "?"
+            if mine and r[R.SKILL] > mine then need = "|cffff4040" .. need .. "|r" end
+            local cooldown = r[R.COOLDOWN] > 0 and string.format("  |cff66ccffevery %dh|r", r[R.COOLDOWN]) or ""
+            rows[#rows + 1] = {
+                sort = r[R.PROFIT] * math.min(r[R.SOLD], 50),
+                left = string.format("%s |cff999999%s %s|r%s", r[R.NAME], r[R.PROF], need, cooldown),
+                right = "+" .. NS.Money(r[R.PROFIT]),
+                tip = string.format("Materials %s, profit %s after the cut.\n%d sold per day.", NS.Money(r[R.COST]),
+                    NS.Money(r[R.PROFIT]), r[R.SOLD]),
+            }
+        end
+    end
+    table.sort(rows, function(a, b) return a.sort > b.sort end)
+    local header = AHGoldDB.mineOnly and "Recipes for your professions, by profit." or "All professions, by profit."
+    if AHGoldDB.mineOnly and #rows == 0 then header = "No matching profession yet. Click Filter to see all." end
+    return rows, header
+end
