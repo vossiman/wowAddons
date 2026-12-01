@@ -97,7 +97,8 @@ function NS.Tabs.Farm()
         end
     end
     table.sort(rows, function(a, b) return a.sort > b.sort end)
-    return rows, NS.SessionText() .. string.format("  |cff999999(level %d, %d kills/h)|r", level, kph)
+    local scope = AHGoldDB.zoneOnly and ("Worth killing in " .. (zone or "this zone")) or "Best spots anywhere"
+    return rows, string.format("%s at level %d.  %s", scope, level, NS.SessionText())
 end
 
 function NS.Tabs.Craft()

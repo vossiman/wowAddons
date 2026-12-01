@@ -6,7 +6,7 @@ NS.P = { LOW = 1, POST = 2, SOLD = 3, VENDOR = 4, COMMODITY = 5 }
 NS.F = { NAME = 1, ZONE = 2, LO = 3, HI = 4, LOOT = 5, SKIN = 6, CAP = 7, TOP = 8 }
 NS.R = { NAME = 1, PROF = 2, ITEM = 3, COST = 4, PROFIT = 5, SOLD = 6, SKILL = 7, COOLDOWN = 8 }
 
-local DEFAULTS = { kph = 80, zoneOnly = false, mineOnly = true }
+local DEFAULTS = { kph = 80, zoneOnly = true, mineOnly = true }
 
 function NS.Print(msg)
     print("|cffffd700AHGold|r: " .. msg)

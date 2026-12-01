@@ -44,7 +44,7 @@ end
 local Refresh
 
 local tabButtons, last = {}, nil
-for _, name in ipairs({ "Sell", "Farm", "Craft" }) do
+for _, name in ipairs({ "Sell", "Craft", "Farm" }) do
     local b = button(name, 70, function()
         current, offset = name, 0
         Refresh()
