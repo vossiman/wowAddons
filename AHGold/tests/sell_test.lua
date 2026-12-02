@@ -9,11 +9,15 @@ local function resetState()
     messages = {}
     state = {
         age = 10,
-        currentItemID = 101,
+        slots = 1,
+        currentItemID = nil,
         itemExists = true,
         sellItemValid = true,
-        postResult = true,
+        needsConfirmation = false,
+        postPrice = 200,
         postCalls = 0,
+        cacheCalls = 0,
+        lastUnitPrice = nil,
     }
 end
 
@@ -25,6 +29,7 @@ local function check(name, fn)
     else
         failures = failures + 1
         print("FAIL " .. name .. ": " .. tostring(err))
+        if #messages > 0 then print("  messages: " .. table.concat(messages, " | ")) end
     end
 end
 
@@ -77,31 +82,37 @@ _G.GameTooltip = { Hide = noop }
 _G.AHGoldDB = { kph = 80, zoneOnly = true, mineOnly = true }
 _G.Enum = { ItemCommodityStatus = { Commodity = 1 } }
 _G.ItemLocation = {
-    CreateFromBagAndSlot = function(bag, slot) return { bag = bag, slot = slot } end,
+    CreateFromBagAndSlot = function(_, bag, slot) return { bag = bag, slot = slot } end,
 }
 _G.AuctionHouseFrame = {
     IsShown = function() return true end,
-    CommoditiesSellFrame = { CachePendingPost = noop },
+    CommoditiesSellFrame = {
+        CachePendingPost = function() state.cacheCalls = state.cacheCalls + 1 end,
+    },
 }
 _G.C_Item = {
     DoesItemExist = function() return state.itemExists end,
-    GetItemID = function() return state.currentItemID end,
+    GetItemID = function(location)
+        if not state.itemExists then error("GetItemID called for an empty slot") end
+        return state.currentItemID or 100 + location.slot
+    end,
 }
 _G.C_AuctionHouse = {
     IsThrottledMessageSystemReady = function() return true end,
     IsSellItemValid = function() return state.sellItemValid end,
     GetItemCommodityStatus = function() return Enum.ItemCommodityStatus.Commodity end,
     GetAvailablePostCount = function() return 5 end,
-    PostCommodity = function()
+    PostCommodity = function(_, _, _, unitPrice)
         state.postCalls = state.postCalls + 1
-        return state.postResult
+        state.lastUnitPrice = unitPrice
+        return state.needsConfirmation
     end,
 }
 _G.C_Container = {
-    GetContainerNumSlots = function(bag) return bag == 0 and 1 or 0 end,
+    GetContainerNumSlots = function(bag) return bag == 0 and state.slots or 0 end,
     GetContainerItemInfo = function(bag, slot)
-        if bag ~= 0 or slot ~= 1 then return nil end
-        return { itemID = 101, stackCount = 5, hyperlink = "Test commodity", isBound = false }
+        if bag ~= 0 or slot > state.slots then return nil end
+        return { itemID = 100 + slot, stackCount = 5, hyperlink = "Test commodity", isBound = false }
     end,
 }
 
@@ -112,7 +123,7 @@ local NS = {
     CUT = 0.95,
     Print = function(msg) messages[#messages + 1] = msg end,
     DataAgeMinutes = function() return state.age end,
-    Price = function() return { 100, 200, 20, 0, 1 } end,
+    Price = function() return { 100, state.postPrice, 20, 0, 1 } end,
     Money = function(copper) return tostring(copper) end,
     On = noop,
     Tabs = {},
@@ -127,8 +138,26 @@ local function sellAction()
     return rows[1].action
 end
 
+local function clickPostNext()
+    AHGoldWindow:Hide()
+    AHGoldWindow:Show()
+    local postNext
+    for _, frame in ipairs(frames) do
+        if frame.text == "Post next" then postNext = frame end
+    end
+    equal("table", type(postNext), "Post next button")
+    postNext.scripts.OnClick(postNext)
+end
+
 check("moved bag slot cannot post a different item", function()
     state.currentItemID = 202
+    local ok = sellAction()()
+    equal(false, ok, "post result")
+    equal(0, state.postCalls, "PostCommodity calls")
+end)
+
+check("empty bag slot fails before GetItemID", function()
+    state.itemExists = false
     local ok = sellAction()()
     equal(false, ok, "post result")
     equal(0, state.postCalls, "PostCommodity calls")
@@ -141,20 +170,39 @@ check("stale price data blocks posting", function()
     equal(0, state.postCalls, "PostCommodity calls")
 end)
 
-check("accepted post returns success", function()
+check("immediate post is handled without confirmation cache", function()
+    state.needsConfirmation = false
     local ok = sellAction()()
-    equal(true, ok, "post result")
+    equal(true, ok, "handled result")
+    equal(1, state.postCalls, "PostCommodity calls")
+    equal(0, state.cacheCalls, "CachePendingPost calls")
+end)
+
+check("confirmation pending post is handled and cached", function()
+    state.needsConfirmation = true
+    local ok = sellAction()()
+    equal(true, ok, "handled result")
+    equal(1, state.postCalls, "PostCommodity calls")
+    equal(1, state.cacheCalls, "CachePendingPost calls")
+    equal(true, (messages[#messages] or ""):find("confirm", 1, true) ~= nil, "confirmation message")
+end)
+
+check("post price rounds up to whole silver", function()
+    state.postPrice = 201
+    state.needsConfirmation = true
+    local ok = sellAction()()
+    equal(true, ok, "handled result")
+    equal(300, state.lastUnitPrice, "unit price")
+end)
+
+check("Post next stops after one immediate post", function()
+    state.slots = 2
+    state.needsConfirmation = false
+    clickPostNext()
     equal(1, state.postCalls, "PostCommodity calls")
 end)
 
-check("rejected post returns failure", function()
-    state.postResult = false
-    local ok = sellAction()()
-    equal(false, ok, "post result")
-    equal(1, state.postCalls, "PostCommodity calls")
-end)
-
-check("Post next skips a failed row and stops after success", function()
+check("Post next skips a failed row and stops after a handled row", function()
     local originalSell = NS.Tabs.Sell
     local calls = { 0, 0, 0 }
     NS.Tabs.Sell = function()
@@ -164,16 +212,25 @@ check("Post next skips a failed row and stops after success", function()
             { action = function() calls[3] = calls[3] + 1; return true end },
         }, "test"
     end
-    AHGoldWindow:Show()
-    local postNext
-    for _, frame in ipairs(frames) do
-        if frame.text == "Post next" then postNext = frame end
-    end
-    equal("table", type(postNext), "Post next button")
-    postNext.scripts.OnClick(postNext)
+    clickPostNext()
     equal(1, calls[1], "failed row calls")
-    equal(1, calls[2], "successful row calls")
+    equal(1, calls[2], "handled row calls")
     equal(0, calls[3], "later row calls")
+    NS.Tabs.Sell = originalSell
+end)
+
+check("Post next stops after a global failure", function()
+    local originalSell = NS.Tabs.Sell
+    local calls = { 0, 0 }
+    NS.Tabs.Sell = function()
+        return {
+            { action = function() calls[1] = calls[1] + 1; return false, true end },
+            { action = function() calls[2] = calls[2] + 1; return true end },
+        }, "test"
+    end
+    clickPostNext()
+    equal(1, calls[1], "global failure calls")
+    equal(0, calls[2], "later row calls")
     NS.Tabs.Sell = originalSell
 end)
 

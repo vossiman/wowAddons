@@ -55,10 +55,15 @@ end
 
 -- One click here is one auction. The handler calls the post directly so the click reaches the game.
 local postNext = button("Post next", 90, function()
+    local attempted = false
     for _, row in ipairs(rows) do
-        if row.action and row.action() then return end
+        if row.action then
+            attempted = true
+            local handled, stop = row.action()
+            if handled or stop then return end
+        end
     end
-    NS.Print("nothing could be posted")
+    NS.Print(attempted and "nothing could be posted" or "nothing to post")
 end)
 postNext:SetPoint("TOPRIGHT", -34, -34)
 

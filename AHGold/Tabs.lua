@@ -9,26 +9,29 @@ local function ahOpen()
     return AuctionHouseFrame and AuctionHouseFrame:IsShown()
 end
 
-local function postFailed(message)
+local function postFailed(message, stop)
     NS.Print(message)
-    return false
+    return false, stop
 end
 
 -- Must run straight from a button click: the game only accepts a post from a hardware event.
 local function postCommodity(entry, unitPrice)
-    if not ahOpen() then return postFailed("open the auction house first") end
+    if not ahOpen() then return postFailed("open the auction house first", true) end
     if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
-        return postFailed("the auction house is busy, click again in a moment")
+        return postFailed("the auction house is busy, click again in a moment", true)
     end
     local age = NS.DataAgeMinutes()
     if age and age > 90 then
-        return postFailed("price data is over 90 minutes old; run the export and /reload")
+        return postFailed("price data is over 90 minutes old; run the export and /reload", true)
     end
     local location = ItemLocation:CreateFromBagAndSlot(entry.bag, entry.slot)
+    if not C_Item.DoesItemExist(location) then
+        return postFailed("that item cannot be auctioned")
+    end
     if C_Item.GetItemID(location) ~= entry.id then
         return postFailed("that stack moved, use the refreshed row instead")
     end
-    if not C_Item.DoesItemExist(location) or not C_AuctionHouse.IsSellItemValid(location, false) then
+    if not C_AuctionHouse.IsSellItemValid(location, false) then
         return postFailed("that item cannot be auctioned")
     end
     if C_AuctionHouse.GetItemCommodityStatus(location) ~= Enum.ItemCommodityStatus.Commodity then
@@ -36,12 +39,13 @@ local function postCommodity(entry, unitPrice)
     end
     local quantity = C_AuctionHouse.GetAvailablePostCount(location)
     if not quantity or quantity < 1 then return postFailed("nothing left to post") end
-    if not C_AuctionHouse.PostCommodity(location, LONGEST_DURATION, quantity, unitPrice) then
-        return postFailed("the auction house did not accept that post")
+    local needsConfirmation = C_AuctionHouse.PostCommodity(location, LONGEST_DURATION, quantity, unitPrice)
+    if needsConfirmation then
+        local sell = AuctionHouseFrame.CommoditiesSellFrame
+        if sell and sell.CachePendingPost then sell:CachePendingPost(location, LONGEST_DURATION, quantity, unitPrice) end
     end
-    local sell = AuctionHouseFrame.CommoditiesSellFrame
-    if sell and sell.CachePendingPost then sell:CachePendingPost(location, LONGEST_DURATION, quantity, unitPrice) end
-    NS.Print(string.format("posting %d x %s at %s each", quantity, entry.link or "item", NS.Money(unitPrice)))
+    local action = needsConfirmation and "confirm posting" or "posted"
+    NS.Print(string.format("%s %d x %s at %s each", action, quantity, entry.link or "item", NS.Money(unitPrice)))
     return true
 end
 
@@ -69,7 +73,7 @@ function NS.Tabs.Sell()
     for _, entry in ipairs(bagItems()) do
         local p = NS.Price(entry.id)
         if p and p[P.COMMODITY] == 1 then
-            local post = p[P.POST]
+            local post = math.ceil(p[P.POST] / 100) * 100
             local row = { left = string.format("%s x%d", entry.link or entry.id, entry.count), sort = post * entry.count }
             if p[P.VENDOR] >= post * NS.CUT then
                 row.right = "vendor it: " .. NS.Money(p[P.VENDOR] * entry.count)
