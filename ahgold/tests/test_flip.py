@@ -1,0 +1,25 @@
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+spec = importlib.util.spec_from_file_location("ahgold_cli", ROOT / "ahgold.py")
+cli = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cli)
+sys.path.remove(str(ROOT))
+
+
+class FlipTests(unittest.TestCase):
+    def test_weekly_limits_exclude_ineligible_rows(self):
+        snapshot = 100 * cli.DAY_MS
+        history = {"series": {"t": [snapshot - hour * 3600000 for hour in range(1, 169)],
+                              "ask": [400] * 45 + [500] * 123, "sold": [2] * 168}}
+        row = dict(id=4371, name="Bronze Tube", ask=390, commodity=True, vol24=800, s=[500] * 24)
+        rows = [row, dict(row, id=1, ask=401), dict(row, id=2, commodity=False),
+                dict(row, id=3, vol24=99)]
+        flips, misses = cli.flip_shortlist(rows, snapshot, lambda _: history)
+        self.assertEqual((flips, misses), ([[4371, "Bronze Tube", 390, 400, 400, 500, 500, 800, 123, 168]], 0))
+        history["series"]["t"] = [snapshot - 8 * cli.DAY_MS] * 168
+        self.assertEqual(cli.flip_shortlist([row], snapshot, lambda _: history), ([], 0))

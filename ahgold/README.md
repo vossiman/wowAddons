@@ -1,5 +1,7 @@
 # Forever data for AHGold
 
+At the auction house, **Flip** (or `/ahg flip`) shows discounted commodities for any character. Click a row to search current listings; hover for the snapshot ask, resale target, volume and historical sample. Each export checks up to 50 high-volume commodities trading below their recent 24-hour median. A row needs at least 96 hourly prices from the preceding week. The buy ceiling is the lower of the weekly lower quartile and the price allowing a 10% margin at the resale target after the 5% AH cut, before deposits. The target is the weekly median rounded down to whole silver.
+
 Run `python3 ahgold/ahgold.py wowhead` to update the recipe, item-source, and NPC datasets. Run `python3 ahgold/ahgold.py export` to write the game addon data, then use `/reload` in the client. The hourly auction timer only collects prices and exports the last available datasets.
 
 The importer reads spell tooltips from the public Nether endpoint. For HTML it requests raw pages already indexed by Firecrawl using `FIRECRAWL_API_KEY` from the process environment. Firecrawl searches its previous seven days of indexed pages. The report lists missing pages. An alternative is to pass an archive supplied by the data publisher:

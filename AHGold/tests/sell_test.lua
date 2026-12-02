@@ -234,6 +234,25 @@ check("Post next stops after a global failure", function()
     NS.Tabs.Sell = originalSell
 end)
 
+check("Flip opens a live search for the clicked row", function()
+    unpack = unpack or table.unpack
+    NS.Data = function() return { flips = { { 4371, "Bronze Tube", 399, 350, 420, 500, 530, 900, 90, 168 } } } end
+    AuctionHouseFrameDisplayMode = { Buy = "Buy" }
+    local selection, search, starts = nil, nil, 0
+    AuctionHouseFrame.SetDisplayMode = function(_, mode) selection = mode end
+    AuctionHouseFrame.SetSearchText = function(_, name) search = name end
+    AuctionHouseFrame.SearchBar = { StartSearch = function() starts = starts + 1 end }
+    SlashCmdList.AHGOLD("flip")
+    local row = NS.Tabs.Flip()[1]
+    row.action()
+    equal("Buy", selection)
+    equal("Bronze Tube", search)
+    equal(1, starts)
+    equal(0, state.postCalls)
+    state.age = 91
+    equal(0, #NS.Tabs.Flip())
+end)
+
 if failures > 0 then
     print(failures .. " test(s) failed")
     os.exit(1)

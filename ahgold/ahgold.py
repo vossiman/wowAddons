@@ -213,6 +213,39 @@ def cmd_wowhead(args):
           f"See {data_dir() / 'wowhead_report.json'} for recipe joins and coverage.")
 
 
+def flip_shortlist(rows, snapshot_ms, history):
+    """Compare liquid, discounted commodities with the preceding week's hourly asks."""
+    candidates = []
+    for row in rows:
+        day = [price for price in row.get("s") or [] if price and price > 0]
+        if (row["commodity"] and row.get("ask") and (row.get("vol24") or 0) >= 100
+                and len(day) >= 18 and row["ask"] <= statistics.median(day) * 0.92):
+            candidates.append(row)
+    flips, missed = [], 0
+    for row in sorted(candidates, key=lambda r: (-r["vol24"], r["id"]))[:50]:
+        try:
+            series = history(row["id"])["series"]
+            hours = [(ask, sold or 0) for t, ask, sold in zip(series["t"], series["ask"], series["sold"])
+                     if snapshot_ms - 7 * DAY_MS <= t < snapshot_ms and ask and ask > 0]
+        except (OSError, ValueError, KeyError, TypeError):
+            missed += 1
+            continue
+        if len(hours) < 96:
+            continue
+        prices = sorted(ask for ask, _ in hours)
+        typical = int(statistics.median(prices))
+        target = typical // 100 * 100  # AHGold lists commodities at whole silver.
+        ceiling = min(prices[len(prices) // 4], target * 95 // 110)
+        support = sum(ask >= target and sold > 0 for ask, sold in hours)
+        if row["ask"] > ceiling or support < len(hours) / 5:
+            continue
+        lower = min(ceiling, prices[len(prices) // 10])
+        flips.append([row["id"], row["name"], row["ask"], lower, ceiling, target, typical,
+                      row["vol24"], support, len(hours)])
+    flips.sort(key=lambda f: (f[2] / f[6], -f[7], f[0]))
+    return flips, missed
+
+
 def cmd_export(args):
     import dropdb
     import export
@@ -227,10 +260,12 @@ def cmd_export(args):
     skills = json.loads(skills_path.read_text()) if skills_path.exists() else {}
     house, rows = market(args.house, max_age_s=1800)
     faction = "H" if house["faction"] == "horde" else "A"
+    flips, missed = flip_shortlist(rows, house["snapshot"],
+                                   lambda item: fetch(f"m/{args.house}/item/{item}?hours=720", 6 * 3600))
     target, prices, farms, crafts = export.write_addon(
         Path(args.addons), args.house, house["snapshot"], rows, drops, fetch("recipes", 24 * 3600), skills,
-        faction, args.kph)
-    print(f"{prices} prices, {farms} farm spots, {crafts} recipes written to {target}")
+        faction, args.kph, flips=flips, flip_misses=missed)
+    print(f"{prices} prices, {farms} farm spots, {crafts} recipes and {len(flips)} flips written to {target}")
 
 
 def main():

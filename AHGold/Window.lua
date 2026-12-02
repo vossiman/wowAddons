@@ -44,7 +44,7 @@ end
 local Refresh
 
 local tabButtons, last = {}, nil
-for _, name in ipairs({ "Sell", "Craft", "Farm" }) do
+for _, name in ipairs({ "Flip", "Sell", "Craft", "Farm" }) do
     local b = button(name, 70, function()
         current, offset = name, 0
         Refresh()
@@ -102,6 +102,9 @@ for i = 1, ROWS do
         local row = self:GetParent().row
         if row and row.action then row.action() end
     end)
+    line:SetScript("OnMouseUp", function(self, mouse)
+        if mouse == "LeftButton" and current == "Flip" and self.row then self.row.action() end
+    end)
     line:SetScript("OnEnter", function(self)
         if not self.row or not self.row.tip then return end
         GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
@@ -120,7 +123,7 @@ Refresh = function()
     header:SetText(text)
     for name, b in pairs(tabButtons) do b:SetEnabled(name ~= current) end
     postNext:SetShown(current == "Sell")
-    filter:SetShown(current ~= "Sell")
+    filter:SetShown(current == "Craft" or current == "Farm")
     reset:SetShown(current == "Farm")
     if current == "Farm" then filter:SetText(AHGoldDB.zoneOnly and "This zone" or "All zones") end
     if current == "Craft" then filter:SetText(AHGoldDB.mineOnly and "Mine" or "All") end
@@ -129,6 +132,7 @@ Refresh = function()
         line.row = row
         line:SetShown(row ~= nil)
         if row then
+            line.left:SetWidth(current == "Flip" and 230 or 310)
             line.left:SetText(row.left)
             line.right:SetText(row.right)
             line.post:SetShown(row.action ~= nil)
@@ -156,7 +160,7 @@ end
 NS.On("BAG_UPDATE_DELAYED", function()
     if current == "Sell" then Refresh() end
 end)
-NS.On("AUCTION_HOUSE_SHOW", function() open("Sell") end)
+NS.On("AUCTION_HOUSE_SHOW", function() open("Flip") end)
 NS.On("AUCTION_HOUSE_CLOSED", function() Refresh() end)
 NS.On("ZONE_CHANGED_NEW_AREA", function()
     if current == "Farm" then Refresh() end
@@ -169,7 +173,7 @@ SlashCmdList["AHGOLD"] = function(msg)
         AHGoldDB.kph = math.max(10, math.min(300, tonumber(arg)))
         NS.Print("farm spots now ranked at " .. AHGoldDB.kph .. " kills per hour")
         Refresh()
-    elseif cmd == "sell" or cmd == "farm" or cmd == "craft" then
+    elseif cmd == "flip" or cmd == "sell" or cmd == "farm" or cmd == "craft" then
         open(cmd:sub(1, 1):upper() .. cmd:sub(2))
     elseif cmd == "reset" then
         NS.ResetSession()

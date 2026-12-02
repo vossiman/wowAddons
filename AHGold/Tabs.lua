@@ -146,3 +146,42 @@ function NS.Tabs.Craft()
     if AHGoldDB.mineOnly and #rows == 0 then header = "No matching profession yet. Click Filter to see all." end
     return rows, header
 end
+
+local function searchFlip(itemID, fallbackName)
+    local ah = AuctionHouseFrame
+    if not ahOpen() then return NS.Print("open the auction house to search") end
+    if not (ah.SetDisplayMode and AuctionHouseFrameDisplayMode and ah.SetSearchText
+            and ah.SearchBar and ah.SearchBar.StartSearch) then
+        return NS.Print("Search the Buy tab for " .. fallbackName)
+    end
+    local getName = C_Item and C_Item.GetItemNameByID
+    local name = (getName and getName(itemID)) or fallbackName
+    ah:SetDisplayMode(AuctionHouseFrameDisplayMode.Buy)
+    local categories = ah.GetCategoriesList and ah:GetCategoriesList()
+    if categories and categories.SetSelectedCategory then categories:SetSelectedCategory(nil) end
+    ah:SetSearchText(name)
+    ah.SearchBar:StartSearch()
+end
+
+function NS.Tabs.Flip()
+    local data, rows = NS.Data(), {}
+    if not data or not data.flips then return rows, "Export updated flip data, then /reload." end
+    local age = NS.DataAgeMinutes()
+    if not age or age > 90 then return rows, "Prices are stale. Refresh auction data, then /reload." end
+    for _, f in ipairs(data.flips) do
+        local id, name, ask, low, ceiling, target, median, volume, hits, samples = unpack(f)
+        local discount = math.floor((1 - ask / median) * 100 + 0.5)
+        rows[#rows + 1] = {
+            left = string.format("|cff65db88%d%% off|r  %s", discount, name),
+            right = "Buy " .. NS.Money(low) .. " – " .. NS.Money(ceiling),
+            actionText = "Search",
+            action = function() searchFlip(id, name) end,
+            tip = string.format("%s\nSnapshot ask: %s each\nBuy range: %s – %s (cheaper is fine)\nResale target: %s each\nMargin at ceiling after AH cut: %s each, before deposits\n7-day median ask: %s (%d hourly samples)\n%d units traded in 24h; ask at target or higher with sales in %d sampled hours.",
+                name, NS.Money(ask), NS.Money(low), NS.Money(ceiling), NS.Money(target),
+                NS.Money(target * NS.CUT - ceiling), NS.Money(median), samples, volume, hits),
+        }
+    end
+    local header = #rows > 0 and "Click an item for live auctions." or "No qualifying flips in the sampled items."
+    if (data.flipMisses or 0) > 0 then header = header .. " Some histories unavailable." end
+    return rows, string.format("%s  Snapshot: %d min old.", header, age)
+end
