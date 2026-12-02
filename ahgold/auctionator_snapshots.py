@@ -62,6 +62,8 @@ def decode_part(raw):
             result = {}
             for _ in range(n):
                 key = read(depth+1)
+                if isinstance(key, (list, dict)):
+                    raise ValueError("invalid CBOR table key")
                 result[key] = read(depth+1)
             return result
         if major == 7 and arg in (20, 21, 22):
@@ -106,7 +108,9 @@ def saved_table(lines, depth=0):
             try:
                 result[key] = int(value)
             except ValueError:
-                raise ValueError("unsupported SavedVariables field") from None
+                if not re.fullmatch(rb"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", value):
+                    raise ValueError("unsupported SavedVariables field") from None
+                result[key] = float(value)
     raise ValueError("truncated saved price database")
 
 
@@ -144,6 +148,8 @@ def price_tables(raw):
     table = saved_table(iter(raw[start.end():].split(b"\n")))
     if table.pop(b"__dbversion", None) != 8:
         raise ValueError("unsupported Auctionator database version")
+    if any(not isinstance(name, bytes) for name in table):
+        raise ValueError("invalid Auctionator realm name")
     return {name.decode("utf-8"): realm_prices(value) for name, value in table.items()}
 
 

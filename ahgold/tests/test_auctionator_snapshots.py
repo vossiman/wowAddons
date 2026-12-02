@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ahgold.auctionator_snapshots import capture, price_tables
+from ahgold.auctionator_snapshots import capture, decode_part, price_tables
 
 
 class SnapshotTests(unittest.TestCase):
@@ -18,6 +18,15 @@ class SnapshotTests(unittest.TestCase):
             b'["version"] = 2,', b'["serialized"] = true,', b'},',
             b'["Legacy"] = "' + chunk + b'",', b'}'])
         self.assertEqual(price_tables(raw), {realm: {"1": (14, 1)} for realm in ("Current", "Expanded", "Legacy")})
+
+    def test_expanded_decimal_prices_and_malformed_keys(self):
+        prefix = b'AUCTIONATOR_PRICE_DATABASE = {\n["__dbversion"] = 8,\n'
+        expanded = b'["Realm"] = {\n["1"] = {\n["m"] = 14.5,\n},\n["2"] = {\n["m"] = 1.5e1,\n},\n},\n}'
+        self.assertEqual(price_tables(prefix + expanded), {"Realm": {"2": (15, None)}})
+        with self.assertRaisesRegex(ValueError, "realm name"):
+            price_tables(prefix + b'1,\n}')
+        with self.assertRaisesRegex(ValueError, "table key"):
+            decode_part(b'\xa1\x80\x01')
 
     def test_empty_realm_concurrent_capture_and_account_isolation(self):
         with tempfile.TemporaryDirectory() as tmp:
