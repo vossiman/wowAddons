@@ -249,11 +249,22 @@ check("Flip opens a live search for the clicked row", function()
             break
         end
     end
+    local _, pending = NS.Tabs.Flip()
+    equal(true, pending:find("Checking live price", 1, true) ~= nil)
+    local price
     C_AuctionHouse.GetBrowseResults = function()
-        return { { itemKey = { itemID = 9999 }, minPrice = 2 }, { itemKey = { itemID = 4371 }, minPrice = 500 } }
+        return { { itemKey = { itemID = 9999 }, minPrice = 2 }, { itemKey = { itemID = 4371 }, minPrice = price } }
     end
     NS.FlipBrowseUpdated()
-    equal(true, NS.Tabs.Flip()[1].left:find("Skip", 1, true) ~= nil)
+    local _, unavailable = NS.Tabs.Flip()
+    equal(true, unavailable:find("No live price", 1, true) ~= nil)
+    for _, quote in ipairs({ {421, "DON’T BUY"}, {420, "BUY"}, {355, "BUY"} }) do
+        price = quote[1]
+        local rows, header = NS.Tabs.Flip()
+        equal(true, rows[1].left:find(quote[2] .. "|r", 1, true) ~= nil)
+        equal(true, header:find(rows[1].left, 1, true) ~= nil)
+        equal(true, header:find("Live " .. price .. " / max 420", 1, true) ~= nil)
+    end
     NS.ClearFlipSearch()
     equal("Buy", selection)
     equal("Bronze Tube", search)

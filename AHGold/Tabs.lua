@@ -171,6 +171,7 @@ local function searchFlip(itemID, fallbackName)
     local categories = ah.GetCategoriesList and ah:GetCategoriesList()
     if categories and categories.SetSelectedCategory then categories:SetSelectedCategory(nil) end
     ah:SetSearchText(name)
+    NS.RefreshFlip()
     ah.SearchBar:StartSearch()
 end
 
@@ -179,12 +180,12 @@ function NS.Tabs.Flip()
     if not data or not data.flips then return rows, "Export updated flip data, then /reload." end
     local age = NS.DataAgeMinutes()
     if not age or age > 90 then return rows, "Prices are stale. Refresh auction data, then /reload." end
-    local liveAsk
+    local liveAsk, liveHeader
     if searchedItem and browseReady and ahOpen() and C_AuctionHouse.GetBrowseResults then
         for _, result in ipairs(C_AuctionHouse.GetBrowseResults() or {}) do
-            if result.itemKey and result.itemKey.itemID == searchedItem and result.minPrice and result.minPrice > 0 then
-                liveAsk = result.minPrice
-                break
+            if result.itemKey and result.itemKey.itemID == searchedItem and result.totalQuantity ~= 0
+                    and result.minPrice and result.minPrice > 0 then
+                liveAsk = math.min(liveAsk or result.minPrice, result.minPrice)
             end
         end
     end
@@ -194,10 +195,17 @@ function NS.Tabs.Flip()
         local label = string.format("%s  |cffaaaaaa%d%% off (snapshot)|r", name, discount)
         local range = low == ceiling and ("Max " .. NS.Money(ceiling))
             or ("Buy " .. NS.Money(low) .. " – " .. NS.Money(ceiling))
-        if searchedItem == id and liveAsk then
-            local verdict = liveAsk > ceiling and "|cffff6666Skip|r" or "|cff65db88In range|r"
-            label = name .. "  " .. verdict
-            range = "Live " .. NS.Money(liveAsk) .. " / max " .. NS.Money(ceiling)
+        if searchedItem == id then
+            if liveAsk then
+                local verdict = liveAsk <= ceiling and "|cff65db88BUY|r" or "|cffff6666DON’T BUY|r"
+                label = verdict .. "  " .. name
+                range = "Live " .. NS.Money(liveAsk) .. " / max " .. NS.Money(ceiling)
+                liveHeader = label .. "   " .. range .. " each"
+            elseif browseReady then
+                liveHeader = name .. "   No live price for this item."
+            else
+                liveHeader = name .. "   Checking live price…"
+            end
         end
         rows[#rows + 1] = {
             left = label,
@@ -209,6 +217,7 @@ function NS.Tabs.Flip()
                 NS.Money(target * NS.CUT - ceiling), NS.Money(median), samples, volume, hits),
         }
     end
+    if liveHeader then return rows, liveHeader end
     local header = #rows > 0 and "Click an item for live auctions." or "No qualifying flips in the sampled items."
     if (data.flipMisses or 0) > 0 then header = header .. " Some histories unavailable." end
     return rows, string.format("%s  Snapshot: %d min old.", header, age)

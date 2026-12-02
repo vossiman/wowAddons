@@ -161,9 +161,12 @@ NS.On("BAG_UPDATE_DELAYED", function()
     if current == "Sell" then Refresh() end
 end)
 NS.On("AUCTION_HOUSE_SHOW", function() open("Flip") end)
+function NS.RefreshFlip()
+    if current == "Flip" then Refresh() end
+end
 local function updateFlipPrices()
     NS.FlipBrowseUpdated()
-    if current == "Flip" then Refresh() end
+    NS.RefreshFlip()
 end
 NS.On("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", updateFlipPrices)
 NS.On("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", updateFlipPrices)
