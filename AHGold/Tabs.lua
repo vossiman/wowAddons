@@ -192,7 +192,7 @@ local function forecastLine(f, first, horizon, quantity, spend)
     return text
 end
 
-local function flipPlan(f, price, live, available)
+local function flipPlan(f, price, live, available, quotedTotal, quotedQty)
     local wallet = GetMoney and NS.Safe(GetMoney())
     if not wallet then return "Wallet unavailable." end
     -- Size one position conservatively; the browse total spans multiple price tiers.
@@ -201,8 +201,13 @@ local function flipPlan(f, price, live, available)
     local quantity = math.min(math.floor(limit / price), liquidity, f[11] or 0, available or math.huge)
     if price > f[5] then quantity = 0 end
     local spend = quantity * price
-    return string.format("Wallet %s   •   %s plan: up to %d units   •   Spend %s   •   Left %s",
-        NS.Money(wallet), live and "Live" or "Snapshot", quantity, NS.Money(spend), NS.Money(wallet - spend))
+    local description = live and "Live plan: up to" or "Snapshot plan: up to"
+    if quotedTotal and quotedQty and quotedQty > 0 then
+        quantity, spend = quotedQty, quotedTotal
+        description = "Quoted order:"
+    end
+    return string.format("Wallet %s   •   %s %d units   •   Spend %s   •   Left %s",
+        NS.Money(wallet), description, quantity, NS.Money(spend), NS.Money(wallet - spend))
         .. "\n" .. forecastLine(f, 12, 6, quantity, spend)
         .. "\n" .. forecastLine(f, 16, 24, quantity, spend)
 end
@@ -229,13 +234,16 @@ function NS.Tabs.Flip()
         local label = string.format("%s  |cffaaaaaa%d%% off (snapshot)|r", name, discount)
         local range = low == ceiling and ("Max " .. NS.Money(ceiling))
             or ("Buy " .. NS.Money(low) .. " – " .. NS.Money(ceiling))
-        local isLive = searchedItem == id and liveAsk ~= nil
-        local plan = flipPlan(f, isLive and liveAsk or ask, isLive, isLive and available or nil)
+        local quote, orderQty = NS.FlipQuote(id)
+        local quotedAsk = quote and orderQty and orderQty > 0 and quote / orderQty
+        local isLive = searchedItem == id and (quotedAsk or liveAsk) ~= nil
+        local plan = flipPlan(f, isLive and (quotedAsk or liveAsk) or ask, isLive, isLive and available or nil, quote, orderQty)
         if searchedItem == id then
-            if liveAsk then
-                local verdict = liveAsk <= ceiling and "|cff65db88BUY|r" or "|cffff6666DON’T BUY|r"
+            if quotedAsk or liveAsk then
+                local price = quotedAsk or liveAsk
+                local verdict = price <= ceiling and "|cff65db88BUY|r" or "|cffff6666DON’T BUY|r"
                 label = verdict .. "  " .. name
-                range = "Live " .. NS.Money(liveAsk) .. " / max " .. NS.Money(ceiling)
+                range = (quotedAsk and "Quoted avg " or "Live ") .. NS.Money(price) .. " / max " .. NS.Money(ceiling)
                 liveHeader = label .. "   " .. range .. " each"
                 livePlan = plan
             elseif browseReady then
@@ -273,7 +281,7 @@ local function prepareResale(lot)
             if C_Item.DoesItemExist(location) and C_Item.GetItemID(location) == lot.id
                 and C_AuctionHouse.IsSellItemValid(location, false)
                 and C_AuctionHouse.GetItemCommodityStatus(location) == Enum.ItemCommodityStatus.Commodity then
-                local quantity = math.min(NS.FlipUnlisted(lot), C_AuctionHouse.GetAvailablePostCount(location) or 0)
+                local quantity = math.min(NS.FlipUnlisted(lot) + NS.FlipEnded(lot), C_AuctionHouse.GetAvailablePostCount(location) or 0)
                 if quantity < 1 then return NS.Print("no units available to list") end
                 AuctionHouseFrame:SetPostItem(location)
                 local chosen = frame:GetItem()
@@ -296,7 +304,7 @@ function NS.Tabs.Backlog()
     if #book == 0 then return rows, "Search in Flip Buy, then complete a purchase to record it here." end
     for i = #book, 1, -1 do
         local lot = book[i]
-        local remaining = NS.FlipUnlisted(lot)
+        local remaining, ended = NS.FlipUnlisted(lot), NS.FlipEnded(lot)
         local paid = lot.total and NS.Money(lot.total / lot.quantity) or "unknown"
         local outlook = ""
         if lot.forecast and lot.forecastTime and lot.total then
@@ -305,6 +313,7 @@ function NS.Tabs.Backlog()
                 .. "\n" .. forecastLine(lot.forecast, 16, 24, lot.quantity, lot.total)
         end
         local status = remaining == 0 and "Listed" or ("Target " .. NS.Money(lot.target))
+        if ended > 0 then status = "Ended • check mail" end
         rows[#rows + 1] = {
             left = string.format("%s x%d", lot.name, lot.quantity),
             right = "Paid " .. paid .. " ea  /  " .. status,
@@ -313,8 +322,8 @@ function NS.Tabs.Backlog()
                 lot.total and NS.Money(lot.total) or "unknown", paid, lot.quantity - remaining, lot.quantity, NS.Money(lot.target))
                 .. (lot.total and ("\nProfit if all sell at target after AH cut, before deposits: "
                     .. NS.Money(math.floor(lot.quantity * lot.target * NS.CUT) - lot.total)) or "") .. outlook,
-            actionText = "List",
-            action = remaining > 0 and function() prepareResale(lot) end or nil,
+            actionText = ended > 0 and "Relist" or "List",
+            action = (remaining + ended) > 0 and function() prepareResale(lot) end or nil,
         }
     end
     return rows, "Purchase lots • List opens a resale draft. Check quantity and price, then post."

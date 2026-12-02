@@ -23,9 +23,21 @@ function NS.FlipLots()
 end
 
 function NS.FlipUnlisted(lot)
-    local quantity = lot.quantity
+    local quantity = lot.quantity - (lot.sold or 0)
     for _, listing in pairs(lot.listings) do quantity = quantity - listing.quantity end
     return math.max(quantity, 0)
+end
+
+function NS.FlipEnded(lot)
+    local quantity = 0
+    for _, listing in pairs(lot.listings) do
+        if listing.ended then quantity = quantity + listing.quantity end
+    end
+    return quantity
+end
+
+function NS.FlipQuote(id)
+    if buying and buying.id == id then return buying.total, buying.quantity end
 end
 
 function NS.SetFlipSellLot(lot)
@@ -44,7 +56,16 @@ hook("StartCommoditiesPurchase", function(id, quantity)
     end
 end)
 NS.On("COMMODITY_PRICE_UPDATED", function(_, total)
-    if buying then buying.total = total and total > 0 and total or nil end
+    if buying then
+        buying.total = total and total > 0 and total or nil
+        local ceiling = buying.forecast and buying.forecast[5]
+        if buying.total and ceiling then
+            local verdict = buying.total <= ceiling * buying.quantity and "BUY" or "DON’T BUY"
+            NS.Print(string.format("%s: %d x %s costs %s; maximum %s total.", verdict,
+                buying.quantity, buying.name, NS.Money(buying.total), NS.Money(ceiling * buying.quantity)))
+        end
+        refresh()
+    end
 end)
 hook("CancelCommoditiesPurchase", function() buying = nil end)
 NS.On("COMMODITY_PRICE_UNAVAILABLE", function() buying = nil end)
@@ -87,8 +108,17 @@ NS.On("AUCTION_HOUSE_AUCTION_CREATED", function(auctionID)
     local info = post and auctionID and C_AuctionHouse.GetAuctionInfoByID and C_AuctionHouse.GetAuctionInfoByID(auctionID)
     if info and info.itemKey and info.itemKey.itemID ~= post.lot.id then return end
     if post and auctionID and not post.lot.listings[auctionID] then
-        local quantity = math.min(post.quantity, NS.FlipUnlisted(post.lot))
-        if quantity > 0 then post.lot.listings[auctionID] = { quantity = quantity, price = post.price } end
+        local free = NS.FlipUnlisted(post.lot)
+        local quantity = math.min(post.quantity, free + NS.FlipEnded(post.lot))
+        local reclaim = quantity - free
+        for id, listing in pairs(post.lot.listings) do
+            if reclaim > 0 and listing.ended then
+                local used = math.min(listing.quantity, reclaim)
+                listing.quantity, reclaim = listing.quantity - used, reclaim - used
+                if listing.quantity == 0 then post.lot.listings[id] = nil end
+            end
+        end
+        if quantity > 0 then post.lot.listings[auctionID] = { quantity = quantity, price = post.price, created = time() } end
         sellLot = nil
         refresh()
     end
@@ -108,3 +138,23 @@ NS.On("AUCTION_HOUSE_AUCTIONS_EXPIRED", returned)
 function NS.CloseFlipLedger()
     selected, buying, sellLot = nil, nil, nil
 end
+
+NS.On("OWNED_AUCTIONS_UPDATED", function()
+    if not C_AuctionHouse.HasFullOwnedAuctionResults or not C_AuctionHouse.HasFullOwnedAuctionResults() then return end
+    local owned = {}
+    for _, auction in ipairs(C_AuctionHouse.GetOwnedAuctions() or {}) do owned[auction.auctionID] = auction end
+    for _, lot in ipairs(NS.FlipLots()) do
+        for id, listing in pairs(lot.listings) do
+            local auction = owned[id]
+            if auction and auction.quantity then
+                listing.ended = nil
+                local remaining = math.min(listing.quantity, auction.quantity)
+                lot.sold = (lot.sold or 0) + listing.quantity - remaining
+                listing.quantity = remaining
+            elseif time() - (listing.created or 0) >= 60 then
+                listing.ended = true -- Sold or returned while offline. Relist only from actual bags.
+            end
+        end
+    end
+    refresh()
+end)

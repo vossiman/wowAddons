@@ -89,6 +89,9 @@ reset:SetPoint("RIGHT", filter, "LEFT", -4, 0)
 
 local function setFlipMode(mode)
     flipMode, offset = mode, 0
+    if mode == "Backlog" and AuctionHouseFrame and AuctionHouseFrame:IsShown() and C_AuctionHouse.QueryOwnedAuctions then
+        C_AuctionHouse.QueryOwnedAuctions({})
+    end
     Refresh()
 end
 local flipBuy = button("Buy", 58, function() setFlipMode("Buy") end)
