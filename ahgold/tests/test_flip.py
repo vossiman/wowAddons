@@ -1,3 +1,4 @@
+from http.client import IncompleteRead
 import importlib.util
 import sys
 import unittest
@@ -23,3 +24,11 @@ class FlipTests(unittest.TestCase):
         self.assertEqual((flips, misses), ([[4371, "Bronze Tube", 390, 400, 400, 500, 500, 800, 123, 168]], 0))
         history["series"]["t"] = [snapshot - 8 * cli.DAY_MS] * 168
         self.assertEqual(cli.flip_shortlist([row], snapshot, lambda _: history), ([], 0))
+
+
+    def test_incomplete_history_is_skipped(self):
+        row = dict(id=1, name="Test", ask=390, commodity=True, vol24=800, s=[500] * 24)
+        for error in (IncompleteRead(b""), EOFError("truncated gzip")):
+            def history(_):
+                raise error
+            self.assertEqual(cli.flip_shortlist([row], 100 * cli.DAY_MS, history), ([], 1))

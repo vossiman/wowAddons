@@ -147,6 +147,16 @@ function NS.Tabs.Craft()
     return rows, header
 end
 
+local searchedItem, browseReady
+
+function NS.FlipBrowseUpdated()
+    browseReady = true
+end
+
+function NS.ClearFlipSearch()
+    searchedItem, browseReady = nil, false
+end
+
 local function searchFlip(itemID, fallbackName)
     local ah = AuctionHouseFrame
     if not ahOpen() then return NS.Print("open the auction house to search") end
@@ -156,6 +166,7 @@ local function searchFlip(itemID, fallbackName)
     end
     local getName = C_Item and C_Item.GetItemNameByID
     local name = (getName and getName(itemID)) or fallbackName
+    searchedItem, browseReady = itemID, false
     ah:SetDisplayMode(AuctionHouseFrameDisplayMode.Buy)
     local categories = ah.GetCategoriesList and ah:GetCategoriesList()
     if categories and categories.SetSelectedCategory then categories:SetSelectedCategory(nil) end
@@ -168,12 +179,29 @@ function NS.Tabs.Flip()
     if not data or not data.flips then return rows, "Export updated flip data, then /reload." end
     local age = NS.DataAgeMinutes()
     if not age or age > 90 then return rows, "Prices are stale. Refresh auction data, then /reload." end
+    local liveAsk
+    if searchedItem and browseReady and ahOpen() and C_AuctionHouse.GetBrowseResults then
+        for _, result in ipairs(C_AuctionHouse.GetBrowseResults() or {}) do
+            if result.itemKey and result.itemKey.itemID == searchedItem and result.minPrice and result.minPrice > 0 then
+                liveAsk = result.minPrice
+                break
+            end
+        end
+    end
     for _, f in ipairs(data.flips) do
         local id, name, ask, low, ceiling, target, median, volume, hits, samples = unpack(f)
         local discount = math.floor((1 - ask / median) * 100 + 0.5)
+        local label = string.format("%s  |cffaaaaaa%d%% off (snapshot)|r", name, discount)
+        local range = low == ceiling and ("Max " .. NS.Money(ceiling))
+            or ("Buy " .. NS.Money(low) .. " – " .. NS.Money(ceiling))
+        if searchedItem == id and liveAsk then
+            local verdict = liveAsk > ceiling and "|cffff6666Skip|r" or "|cff65db88In range|r"
+            label = name .. "  " .. verdict
+            range = "Live " .. NS.Money(liveAsk) .. " / max " .. NS.Money(ceiling)
+        end
         rows[#rows + 1] = {
-            left = string.format("|cff65db88%d%% off|r  %s", discount, name),
-            right = "Buy " .. NS.Money(low) .. " – " .. NS.Money(ceiling),
+            left = label,
+            right = range,
             actionText = "Search",
             action = function() searchFlip(id, name) end,
             tip = string.format("%s\nSnapshot ask: %s each\nBuy range: %s – %s (cheaper is fine)\nResale target: %s each\nMargin at ceiling after AH cut: %s each, before deposits\n7-day median ask: %s (%d hourly samples)\n%d units traded in 24h; ask at target or higher with sales in %d sampled hours.",

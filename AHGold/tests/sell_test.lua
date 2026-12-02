@@ -243,8 +243,18 @@ check("Flip opens a live search for the clicked row", function()
     AuctionHouseFrame.SetSearchText = function(_, name) search = name end
     AuctionHouseFrame.SearchBar = { StartSearch = function() starts = starts + 1 end }
     SlashCmdList.AHGOLD("flip")
-    local row = NS.Tabs.Flip()[1]
-    row.action()
+    for _, frame in ipairs(frames) do
+        if frame.row and frame.row.actionText == "Search" then
+            frame.scripts.OnMouseUp(frame, "LeftButton")
+            break
+        end
+    end
+    C_AuctionHouse.GetBrowseResults = function()
+        return { { itemKey = { itemID = 9999 }, minPrice = 2 }, { itemKey = { itemID = 4371 }, minPrice = 500 } }
+    end
+    NS.FlipBrowseUpdated()
+    equal(true, NS.Tabs.Flip()[1].left:find("Skip", 1, true) ~= nil)
+    NS.ClearFlipSearch()
     equal("Buy", selection)
     equal("Bronze Tube", search)
     equal(1, starts)

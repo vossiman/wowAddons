@@ -161,7 +161,16 @@ NS.On("BAG_UPDATE_DELAYED", function()
     if current == "Sell" then Refresh() end
 end)
 NS.On("AUCTION_HOUSE_SHOW", function() open("Flip") end)
-NS.On("AUCTION_HOUSE_CLOSED", function() Refresh() end)
+local function updateFlipPrices()
+    NS.FlipBrowseUpdated()
+    if current == "Flip" then Refresh() end
+end
+NS.On("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", updateFlipPrices)
+NS.On("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", updateFlipPrices)
+NS.On("AUCTION_HOUSE_CLOSED", function()
+    NS.ClearFlipSearch()
+    Refresh()
+end)
 NS.On("ZONE_CHANGED_NEW_AREA", function()
     if current == "Farm" then Refresh() end
 end)

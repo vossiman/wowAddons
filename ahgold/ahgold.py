@@ -3,6 +3,8 @@
 import argparse
 import datetime as dt
 import gzip
+import zlib
+from http.client import HTTPException
 import json
 import os
 import sqlite3
@@ -30,7 +32,7 @@ def data_dir():
     return path
 
 
-def fetch(path, max_age_s):
+def fetch(path, max_age_s, *, timeout=60):
     cache = data_dir() / "cache" / (path.strip("/").replace("/", "_").replace("?", "_") + ".json")
     if cache.exists() and time.time() - cache.stat().st_mtime < max_age_s:
         try:
@@ -38,7 +40,7 @@ def fetch(path, max_age_s):
         except (ValueError, UnicodeError):
             pass
     req = urllib.request.Request(f"{API}/{path}", headers={"User-Agent": "ahgold/0.1", "Accept-Encoding": "gzip"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read()
         if resp.headers.get("Content-Encoding") == "gzip":
             raw = gzip.decompress(raw)
@@ -222,12 +224,17 @@ def flip_shortlist(rows, snapshot_ms, history):
                 and len(day) >= 18 and row["ask"] <= statistics.median(day) * 0.92):
             candidates.append(row)
     flips, missed = [], 0
-    for row in sorted(candidates, key=lambda r: (-r["vol24"], r["id"]))[:50]:
+    shortlist = sorted(candidates, key=lambda r: (-r["vol24"], r["id"]))[:50]
+    deadline = time.monotonic() + 90
+    for index, row in enumerate(shortlist):
+        if time.monotonic() >= deadline:
+            missed += len(shortlist) - index
+            break
         try:
             series = history(row["id"])["series"]
             hours = [(ask, sold or 0) for t, ask, sold in zip(series["t"], series["ask"], series["sold"])
                      if snapshot_ms - 7 * DAY_MS <= t < snapshot_ms and ask and ask > 0]
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, HTTPException, EOFError, zlib.error, ValueError, KeyError, TypeError):
             missed += 1
             continue
         if len(hours) < 96:
@@ -261,7 +268,7 @@ def cmd_export(args):
     house, rows = market(args.house, max_age_s=1800)
     faction = "H" if house["faction"] == "horde" else "A"
     flips, missed = flip_shortlist(rows, house["snapshot"],
-                                   lambda item: fetch(f"m/{args.house}/item/{item}?hours=720", 6 * 3600))
+                                   lambda item: fetch(f"m/{args.house}/item/{item}?hours=720", 6 * 3600, timeout=8))
     target, prices, farms, crafts = export.write_addon(
         Path(args.addons), args.house, house["snapshot"], rows, drops, fetch("recipes", 24 * 3600), skills,
         faction, args.kph, flips=flips, flip_misses=missed)
