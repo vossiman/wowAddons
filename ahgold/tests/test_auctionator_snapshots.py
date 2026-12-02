@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import sqlite3
 import tempfile
 import unittest
@@ -17,6 +18,25 @@ class SnapshotTests(unittest.TestCase):
             b'["version"] = 2,', b'["serialized"] = true,', b'},',
             b'["Legacy"] = "' + chunk + b'",', b'}'])
         self.assertEqual(price_tables(raw), {realm: {"1": (14, 1)} for realm in ("Current", "Expanded", "Legacy")})
+
+    def test_empty_realm_concurrent_capture_and_account_isolation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            addons = root / "Interface/AddOns"
+            raw = b'AUCTIONATOR_PRICE_DATABASE = {\n["__dbversion"] = 8,\n["Empty"] = {\n"\x80",\n["serialized"] = true,\n},\n}\n'
+            base = root / "WTF/Account"
+            for account in ("A", "B"):
+                path = base / account / "SavedVariables/Auctionator.lua"
+                path.parent.mkdir(parents=True)
+                path.write_bytes(raw if account == "B" else raw[:-4])
+            with self.assertRaises(ValueError):
+                capture(root, addons)
+            (base / "A/SavedVariables/Auctionator.lua").write_bytes(raw)
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                self.assertEqual(sum(pool.map(lambda _: capture(root, addons), range(4))), 1)
+            with sqlite3.connect(root / "ah.sqlite") as db:
+                self.assertEqual(db.execute("SELECT account,item_count FROM auctionator_slice ORDER BY id").fetchall(),
+                                 [("B", 0), ("A", 0)])
 
     def test_change_deduplication_realms_and_truncated_save(self):
         with tempfile.TemporaryDirectory() as tmp:

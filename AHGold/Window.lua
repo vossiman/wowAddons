@@ -83,6 +83,8 @@ local scan = button("Auctionator Scan", 124, function()
     local native = config and config.ScanButton
     if not native or not native.OnClick then return NS.Print("use Full Scan in the Auctionator tab on this version") end
     if native.IsEnabled and not native:IsEnabled() then return NS.Print("Auctionator scan is currently unavailable") end
+    NS.ClearFlipSearch()
+    NS.RefreshFlip()
     native:OnClick()
 end)
 scan:SetPoint("LEFT", title, "RIGHT", 18, 0)
@@ -389,8 +391,7 @@ function NS.RefreshFlip()
     if current == "Flip" then Refresh() end
 end
 local function updateFlipPrices()
-    NS.FlipBrowseUpdated()
-    NS.RefreshFlip()
+    if NS.FlipBrowseUpdated() then NS.RefreshFlip() end
 end
 local function updateFlipBook(id)
     NS.FlipBookUpdated(id)

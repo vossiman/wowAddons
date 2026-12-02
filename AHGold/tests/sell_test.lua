@@ -155,7 +155,7 @@ local events, hooks = {}, {}
 NS.On = function(event, fn) events[event] = fn end
 UnitGUID = function() return "bank-alt" end
 time, date = os.time, os.date
-for _, method in ipairs({"StartCommoditiesPurchase", "ConfirmCommoditiesPurchase", "CancelCommoditiesPurchase", "ConfirmPostCommodity"}) do
+for _, method in ipairs({"SendBrowseQuery", "StartCommoditiesPurchase", "ConfirmCommoditiesPurchase", "CancelCommoditiesPurchase", "ConfirmPostCommodity"}) do
     C_AuctionHouse[method] = noop
 end
 hooksecurefunc = function(_, method, fn) hooks[method] = fn end
@@ -313,6 +313,10 @@ check("Flip opens a live search for the clicked row", function()
     events.COMMODITY_SEARCH_RESULTS_UPDATED(4371)
     local _, detail = NS.Tabs.Flip()
     equal(true, detail:find("Live 800 / max 420", 1, true) ~= nil)
+    hooks.SendBrowseQuery({searchString = ""})
+    equal(false, NS.FlipBrowseUpdated(), "full scan drops the tracked browse")
+    local _, cleared = NS.Tabs.Flip()
+    equal(nil, cleared:find("Live 800", 1, true))
     NS.ClearFlipSearch()
     equal("Buy", selection)
     equal("Bronze Tube", search)

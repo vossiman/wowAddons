@@ -81,7 +81,11 @@ local function hook(name, fn)
 end
 
 -- A new browse supersedes any unconfirmed order quote.
-hook("SendBrowseQuery", function() buying = nil end)
+hook("SendBrowseQuery", function(query)
+    local hadQuote = buying ~= nil
+    buying = nil
+    if NS.FlipBrowseStarted and NS.FlipBrowseStarted(query) or hadQuote then refresh() end
+end)
 
 hook("StartCommoditiesPurchase", function(id, quantity)
     buying = nil

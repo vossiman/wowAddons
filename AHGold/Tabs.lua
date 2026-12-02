@@ -159,12 +159,22 @@ function NS.FlipBrowseFailed()
 end
 
 function NS.FlipBrowseUpdated()
+    if not searchedItem then return false end
     browseReady, browseFailed, bookReady = true, false, false
+    return true
 end
 
 function NS.ClearFlipSearch()
     NS.ClearFlipPurchase()
     searchedItem, searchedName, browseReady, bookReady, browseFailed = nil, nil, false, false, false
+end
+
+function NS.FlipBrowseStarted(query)
+    if searchedItem and query and query.searchString ~= searchedName then
+        NS.ClearFlipSearch()
+        return true
+    end
+    return false
 end
 
 local function searchFlip(itemID, fallbackName, target, forecast, stamp)

@@ -69,6 +69,8 @@ def decode_part(raw):
         raise ValueError("unsupported CBOR type")
 
     part = read()
+    if part == []:
+        part = {}  # WoW encodes an empty Lua table as a CBOR array.
     if pos != len(raw) or not isinstance(part, dict):
         raise ValueError("invalid Auctionator price chunk")
     return part
@@ -161,20 +163,24 @@ def capture(directory, addons):
         errors = []
         for path in paths:
             try:
+                stat = path.stat()
+                signature = stat.st_mtime_ns, stat.st_size, stat.st_ino
+                lookup = "SELECT mtime_ns,size,inode FROM auctionator_file WHERE path=?"
+                if db.execute(lookup, (str(path),)).fetchone() == signature:
+                    continue
+                realms = price_tables(path.read_bytes())
+                digests = {name: hashlib.sha256(json.dumps(sorted(items.items()), separators=(",", ":")).encode()).hexdigest()
+                           for name, items in realms.items()}
+                account = path.parent.parent.name
                 with db:
                     db.execute("BEGIN IMMEDIATE")
-                    stat = path.stat()
-                    signature = stat.st_mtime_ns, stat.st_size, stat.st_ino
-                    previous = db.execute("SELECT mtime_ns,size,inode FROM auctionator_file WHERE path=?", (str(path),)).fetchone()
-                    if signature == previous:
-                        continue
-                    realms = price_tables(path.read_bytes())
                     after = path.stat()
                     if signature != (after.st_mtime_ns, after.st_size, after.st_ino):
                         raise ValueError("Auctionator save changed during read; retry on next check")
-                    account = path.parent.parent.name
+                    if db.execute(lookup, (str(path),)).fetchone() == signature:
+                        continue
                     for realm, items in realms.items():
-                        digest = hashlib.sha256(json.dumps(sorted(items.items()), separators=(",", ":")).encode()).hexdigest()
+                        digest = digests[realm]
                         last = db.execute("SELECT digest FROM auctionator_slice WHERE account=? AND realm=? ORDER BY id DESC LIMIT 1",
                                           (account,realm)).fetchone()
                         if last == (digest,):
