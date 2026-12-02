@@ -17,7 +17,7 @@ class PipelineTests(unittest.TestCase):
         feed = []
         for i, (profession, slug) in enumerate(PROFESSIONS.items(), 1):
             row = {"id": i, "name": f"Recipe {i}", "creates": [i, 1, 1], "learnedat": i * 5}
-            pages[f"{WOWHEAD}/spells/professions/{slug}"] = "var listviewspells = " + json.dumps([row]) + ";"
+            pages[f"{WOWHEAD}/spells/{slug}"] = "var listviewspells = " + json.dumps([row]) + ";"
             pages[f"{WOWHEAD}/spell={i}"] = f'<script>g_spells[{i}].tooltip_enus = "Spell";</script>'
             pages[TOOLTIP_URL.format(i)] = json.dumps({"tooltip": "<b>Recipe</b>"})
             feed.append(dict(id=900+i, item=i, name=row["name"], prof=profession))

@@ -39,7 +39,7 @@ def _feed(name, item, profession, id=1):
 class RecipeTests(unittest.TestCase):
     def setUp(self):
         self.pages = {
-            f"{WOWHEAD}/spells/professions/{slug}": _list([{"id": 100 + i, "name": profession, "rank": "Apprentice"}])
+            f"{WOWHEAD}/spells/{slug}": _list([{"id": 100 + i, "name": profession, "rank": "Apprentice"}])
             for i, (profession, slug) in enumerate(PROFESSIONS.items())
         }
         for item in (14526, 20761):
@@ -116,7 +116,7 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(counts["joined"] + counts["unmatched"], len(feed))
         self.assertEqual(counts["by_profession"]["Tailoring"]["joined"], 2)
         self.assertEqual(counts["by_profession"]["Alchemy"]["profession_ranks"], 1)
-        self.assertTrue(all(f"{WOWHEAD}/spells/professions/{slug}" in self.requests for slug in PROFESSIONS.values()))
+        self.assertTrue(all(f"{WOWHEAD}/spells/{slug}" in self.requests for slug in PROFESSIONS.values()))
 
     def test_ambiguous_pairs_are_unmatched_and_recipes_without_items_are_counted(self):
         self.pages[f"{WOWHEAD}/spells/professions/enchanting"] = _list([
@@ -137,7 +137,7 @@ class RecipeTests(unittest.TestCase):
         })
 
     def test_wrapped_tooltip_and_explicit_requirements(self):
-        slug = f"{WOWHEAD}/spells/professions/cooking"
+        slug = f"{WOWHEAD}/spells/secondary-skills/cooking"
         self.pages[slug] = _list([{"id": 40, "name": "Recipe", "creates": [500, 1, 1]}])
         self.pages[TOOLTIP_URL.format(40)] = "<body><pre>" + escape(_tooltip(
             "<th><!--cooldownText-->30 minutes cooldown<!--cooldownText--></th>"
@@ -179,7 +179,7 @@ class RecipeTests(unittest.TestCase):
                 self.assertEqual(self.issues[-1]["url"], url)
 
     def test_required_tooltip_and_optional_detail_failures(self):
-        self.pages[f"{WOWHEAD}/spells/professions/cooking"] = _list([
+        self.pages[f"{WOWHEAD}/spells/secondary-skills/cooking"] = _list([
             {"id": 40, "name": "Recipe", "creates": [500, 1, 1]},
         ])
         with self.assertRaisesRegex(OSError, "tooltip/spell/40"):

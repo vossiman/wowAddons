@@ -15,15 +15,15 @@ else:
 WOWHEAD = "https://www.wowhead.com/forever"
 TOOLTIP_URL = "https://nether.wowhead.com/forever/tooltip/spell/{}"
 PROFESSIONS = {
-    "Alchemy": "alchemy",
-    "Blacksmithing": "blacksmithing",
-    "Cooking": "cooking",
-    "Enchanting": "enchanting",
-    "Engineering": "engineering",
-    "First Aid": "first-aid",
-    "Leatherworking": "leatherworking",
-    "Mining": "mining",
-    "Tailoring": "tailoring",
+    "Alchemy": "professions/alchemy",
+    "Blacksmithing": "professions/blacksmithing",
+    "Cooking": "secondary-skills/cooking",
+    "Enchanting": "professions/enchanting",
+    "Engineering": "professions/engineering",
+    "First Aid": "secondary-skills/first-aid",
+    "Leatherworking": "professions/leatherworking",
+    "Mining": "professions/mining",
+    "Tailoring": "professions/tailoring",
 }
 
 # The owner reported this pair shares a timer. Tooltip durations alone do not
@@ -351,7 +351,7 @@ def build_recipes(feed, zones, get, issues):
     counts = defaultdict(_counts)
     by_key = defaultdict(dict)
     for profession, slug in PROFESSIONS.items():
-        url = f"{WOWHEAD}/spells/professions/{slug}"
+        url = f"{WOWHEAD}/spells/{slug}"
         rows = _required_page(get, _profession_rows, issues, url, profession)
         tally = counts[profession]
         tally["rows"] = len(rows)
