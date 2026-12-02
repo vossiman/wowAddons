@@ -302,7 +302,7 @@ def mapper_data(html):
     coords, uiMapId and uiMapName.
     """
     data = _assignment(_scripts(html).javascript, "g_mapperData")
-    if data is None:
+    if data is None or data == []:
         return {}
     if not isinstance(data, dict):
         raise ValueError("g_mapperData: expected an object")

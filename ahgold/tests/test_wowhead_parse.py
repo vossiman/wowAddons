@@ -145,6 +145,7 @@ class MapperDataTests(unittest.TestCase):
 
     def test_absence_and_malformed_mapper(self):
         self.assertEqual(mapper_data(fixture("mooncloth.html")), {})
+        self.assertEqual(mapper_data("var g_mapperData = [];"), {})
         for html in ("var g_mapperData = null;", "var g_mapperData = [1];",
                      "var g_mapperData = {45: [", "var g_mapperData = {45: false};"):
             with self.subTest(html=html), self.assertRaisesRegex(ValueError, "g_mapperData"):
