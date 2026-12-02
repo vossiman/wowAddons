@@ -39,6 +39,7 @@ local function postCommodity(entry, unitPrice)
     end
     local quantity = C_AuctionHouse.GetAvailablePostCount(location)
     if not quantity or quantity < 1 then return postFailed("nothing left to post") end
+    NS.SetFlipSellLot(nil)
     local needsConfirmation = C_AuctionHouse.PostCommodity(location, LONGEST_DURATION, quantity, unitPrice)
     if needsConfirmation then
         local sell = AuctionHouseFrame.CommoditiesSellFrame
@@ -147,14 +148,22 @@ function NS.Tabs.Craft()
     return rows, header
 end
 
-local searchedItem, browseReady
+local searchedItem, searchedName, browseReady, bookReady, browseFailed
+
+function NS.FlipBookUpdated(id)
+    if id == searchedItem then bookReady = true end
+end
+
+function NS.FlipBrowseFailed()
+    browseFailed, browseReady = true, false
+end
 
 function NS.FlipBrowseUpdated()
-    browseReady = true
+    browseReady, browseFailed = true, false
 end
 
 function NS.ClearFlipSearch()
-    searchedItem, browseReady = nil, false
+    searchedItem, searchedName, browseReady, bookReady, browseFailed = nil, nil, false, false, false
 end
 
 local function searchFlip(itemID, fallbackName, target, forecast, stamp)
@@ -167,7 +176,7 @@ local function searchFlip(itemID, fallbackName, target, forecast, stamp)
     local getName = C_Item and C_Item.GetItemNameByID
     local name = (getName and getName(itemID)) or fallbackName
     NS.SelectFlipPurchase(itemID, name, target, forecast, stamp)
-    searchedItem, browseReady = itemID, false
+    searchedItem, searchedName, browseReady, bookReady, browseFailed = itemID, name, false, false, false
     ah:SetDisplayMode(AuctionHouseFrameDisplayMode.Buy)
     local categories = ah.GetCategoriesList and ah:GetCategoriesList()
     if categories and categories.SetSelectedCategory then categories:SetSelectedCategory(nil) end
@@ -222,7 +231,17 @@ function NS.Tabs.Flip()
     local age = NS.DataAgeMinutes()
     if not age or age > 90 then return rows, "Prices are stale. Refresh auction data, then /reload." end
     local liveAsk, liveHeader, livePlan, available
-    if searchedItem and browseReady and ahOpen() and C_AuctionHouse.GetBrowseResults then
+    local ah = AuctionHouseFrame
+    local box = ah and ah.SearchBar and ah.SearchBar.SearchBox
+    if searchedItem and box and box.GetSearchString and box:GetSearchString() ~= searchedName then
+        NS.ClearFlipSearch()
+    end
+    if searchedItem and bookReady and ahOpen() and C_AuctionHouse.GetCommoditySearchResultInfo then
+        local first = C_AuctionHouse.GetCommoditySearchResultInfo(searchedItem, 1)
+        if first and first.unitPrice and first.unitPrice > 0 and first.quantity and first.quantity > 0 then
+            liveAsk, available = first.unitPrice, first.quantity
+        end
+    elseif searchedItem and browseReady and ahOpen() and C_AuctionHouse.GetBrowseResults then
         for _, result in ipairs(C_AuctionHouse.GetBrowseResults() or {}) do
             if result.itemKey and result.itemKey.itemID == searchedItem and result.totalQuantity ~= 0
                     and result.minPrice and result.minPrice > 0 then
@@ -250,8 +269,10 @@ function NS.Tabs.Flip()
                 range = (quotedAsk and "Quoted avg " or "Live ") .. NS.Money(price) .. " / max " .. NS.Money(ceiling)
                 liveHeader = label .. "   " .. range .. " each"
                 livePlan = plan
-            elseif browseReady then
-                liveHeader = name .. "   No live price for this item."
+            elseif browseFailed then
+                liveHeader = name .. "   Search failed. Click Search to retry."
+            elseif bookReady or browseReady then
+                liveHeader = name .. "   No matching live price in the current results."
             else
                 liveHeader = name .. "   Checking live price…"
             end
@@ -279,10 +300,12 @@ local function prepareResale(lot)
     if not (frame and frame.QuantityInput and frame.PriceInput and AuctionHouseFrame.SetPostItem) then
         return NS.Print("open the auction house Sell tab to list this lot")
     end
-    for _, entry in ipairs(bagItems()) do
-        if entry.id == lot.id then
-            local location = ItemLocation:CreateFromBagAndSlot(entry.bag, entry.slot)
-            if C_Item.DoesItemExist(location) and C_Item.GetItemID(location) == lot.id
+    for bag = 0, 5 do
+        for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
+            local info = C_Container.GetContainerItemInfo(bag, slot)
+            local location = info and info.itemID == lot.id and not info.isLocked and not info.isBound
+                and ItemLocation:CreateFromBagAndSlot(bag, slot)
+            if location and C_Item.DoesItemExist(location) and C_Item.GetItemID(location) == lot.id
                 and C_AuctionHouse.IsSellItemValid(location, false)
                 and C_AuctionHouse.GetItemCommodityStatus(location) == Enum.ItemCommodityStatus.Commodity then
                 local quantity = math.min(NS.FlipUnlisted(lot) + NS.FlipEnded(lot), C_AuctionHouse.GetAvailablePostCount(location) or 0)
@@ -293,8 +316,14 @@ local function prepareResale(lot)
                     or C_Item.GetItemID(chosen) ~= lot.id then
                     return NS.Print("could not open the listing for " .. lot.name)
                 end
+                NS.HookFlipDraft(frame)
+                if frame.ClearSearchResultPrice then frame:ClearSearchResultPrice() end
+                local list = frame.GetCommoditiesSellList and frame:GetCommoditiesSellList()
+                if list then list:SetSelectedEntry(nil) end
                 frame.QuantityInput:SetQuantity(quantity)
                 frame.PriceInput:SetAmount(lot.target)
+                if frame.QuantityInput.InputBox then frame.QuantityInput.InputBox:SetCursorPosition(0) end
+                if frame.UpdatePostState then frame:UpdatePostState() end
                 NS.SetFlipSellLot(lot)
                 return
             end

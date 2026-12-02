@@ -267,9 +267,9 @@ check("Flip opens a live search for the clicked row", function()
     C_AuctionHouse.GetBrowseResults = function()
         return { { itemKey = { itemID = 9999 }, minPrice = 2 }, { itemKey = { itemID = 4371 }, minPrice = price } }
     end
-    NS.FlipBrowseUpdated()
+    events.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
     local _, unavailable = NS.Tabs.Flip()
-    equal(true, unavailable:find("No live price", 1, true) ~= nil)
+    equal(true, unavailable:find("No matching live price", 1, true) ~= nil)
     for _, quote in ipairs({ {421, "DON’T BUY"}, {420, "BUY"}, {355, "BUY"} }) do
         price = quote[1]
         local rows, header, plan = NS.Tabs.Flip()
@@ -280,6 +280,10 @@ check("Flip opens a live search for the clicked row", function()
         equal(true, header:find(rows[1].left, 1, true) ~= nil)
         equal(true, header:find("Live " .. price .. " / max 420", 1, true) ~= nil)
     end
+    C_AuctionHouse.GetCommoditySearchResultInfo = function() return { unitPrice = 800, quantity = 4 } end
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(4371)
+    local _, detail = NS.Tabs.Flip()
+    equal(true, detail:find("Live 800 / max 420", 1, true) ~= nil)
     NS.ClearFlipSearch()
     equal("Buy", selection)
     equal("Bronze Tube", search)
@@ -313,6 +317,7 @@ check("Backlog records a confirmed lot once at its quoted total and prepares a c
     equal(3, quantity)
     equal(500, price)
     equal(0, state.postCalls)
+    C_AuctionHouse.GetAuctionInfoByID = function() return {itemKey = {itemID = id}} end
     hooks.PostCommodity({bag=0,slot=1}, 3, 2, price)
     equal(3, NS.FlipUnlisted(book[1]))
     events.AUCTION_HOUSE_AUCTION_CREATED(999)

@@ -24,13 +24,13 @@ end
 
 function NS.FlipUnlisted(lot)
     local quantity = lot.quantity - (lot.sold or 0)
-    for _, listing in pairs(lot.listings) do quantity = quantity - listing.quantity end
+    for _, listing in pairs(lot.listings or {}) do quantity = quantity - listing.quantity end
     return math.max(quantity, 0)
 end
 
 function NS.FlipEnded(lot)
     local quantity = 0
-    for _, listing in pairs(lot.listings) do
+    for _, listing in pairs(lot.listings or {}) do
         if listing.ended then quantity = quantity + listing.quantity end
     end
     return quantity
@@ -41,7 +41,27 @@ function NS.FlipQuote(id)
 end
 
 function NS.SetFlipSellLot(lot)
-    sellLot = lot
+    sellLot, submission = lot, nil
+end
+
+local hookedFrame
+function NS.HookFlipDraft(frame)
+    if hookedFrame == frame then return end
+    hookedFrame = frame
+    if frame.SetItem then
+        hooksecurefunc(frame, "SetItem", function() sellLot = nil end)
+    end
+    if frame.UpdatePriceSelection then
+        hooksecurefunc(frame, "UpdatePriceSelection", function(self)
+            if sellLot and self:GetDefaultPrice() == sellLot.target and self:GetUnitPrice() ~= sellLot.target
+                and self:GetSearchResultPrice() == self:GetUnitPrice() then
+                self:GetCommoditiesSellList():SetSelectedEntry(nil)
+                self:ClearSearchResultPrice()
+                self.PriceInput:SetAmount(sellLot.target)
+                self:UpdatePostState()
+            end
+        end)
+    end
 end
 
 local function hook(name, fn)
@@ -50,7 +70,7 @@ end
 
 hook("StartCommoditiesPurchase", function(id, quantity)
     buying = nil
-    if selected and selected.id == id then
+    if selected and selected.id == id and quantity and quantity > 0 then
         buying = { id = id, name = selected.name, target = selected.target, quantity = quantity,
                    forecast = selected.forecast, forecastTime = selected.forecastTime }
     end
@@ -94,20 +114,22 @@ end)
 
 local function observePost(location, _, quantity, unitPrice)
     submission = nil
-    if sellLot and C_Item.DoesItemExist(location) and C_Item.GetItemID(location) == sellLot.id then
+    if sellLot and location and C_Item.DoesItemExist(location) and C_Item.GetItemID(location) == sellLot.id then
         submission = { lot = sellLot, quantity = quantity, price = unitPrice }
     end
 end
 hook("PostCommodity", observePost)
 hook("ConfirmPostCommodity", observePost)
-hook("PostItem", function() submission = nil end)
+local function clearSubmission() submission = nil end
+hook("PostItem", clearSubmission)
+hook("ConfirmPostItem", clearSubmission)
+NS.On("AUCTION_HOUSE_POST_WARNING", clearSubmission)
+NS.On("AUCTION_HOUSE_SHOW_ERROR", clearSubmission)
+NS.On("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED", clearSubmission)
 NS.On("AUCTION_HOUSE_POST_ERROR", function() submission = nil end)
-NS.On("AUCTION_HOUSE_AUCTION_CREATED", function(auctionID)
-    local post = submission
-    submission = nil
-    local info = post and auctionID and C_AuctionHouse.GetAuctionInfoByID and C_AuctionHouse.GetAuctionInfoByID(auctionID)
-    if info and info.itemKey and info.itemKey.itemID ~= post.lot.id then return end
-    if post and auctionID and not post.lot.listings[auctionID] then
+local awaitingIdentity = {}
+local function recordListing(post, auctionID, itemID)
+    if post.lot.id == itemID and not post.lot.listings[auctionID] then
         local free = NS.FlipUnlisted(post.lot)
         local quantity = math.min(post.quantity, free + NS.FlipEnded(post.lot))
         local reclaim = quantity - free
@@ -121,6 +143,18 @@ NS.On("AUCTION_HOUSE_AUCTION_CREATED", function(auctionID)
         if quantity > 0 then post.lot.listings[auctionID] = { quantity = quantity, price = post.price, created = time() } end
         sellLot = nil
         refresh()
+    end
+end
+NS.On("AUCTION_HOUSE_AUCTION_CREATED", function(auctionID)
+    local post = submission
+    submission = nil
+    if not post or not auctionID then return end
+    local info = C_AuctionHouse.GetAuctionInfoByID and C_AuctionHouse.GetAuctionInfoByID(auctionID)
+    if info and info.itemKey then
+        recordListing(post, auctionID, info.itemKey.itemID)
+    else
+        awaitingIdentity[auctionID] = post
+        if C_AuctionHouse.QueryOwnedAuctions then C_AuctionHouse.QueryOwnedAuctions({}) end
     end
 end)
 local function returned(auctionID)
@@ -136,13 +170,19 @@ NS.On("AUCTION_CANCELED", returned)
 NS.On("AUCTION_HOUSE_AUCTIONS_EXPIRED", returned)
 
 function NS.CloseFlipLedger()
-    selected, buying, sellLot = nil, nil, nil
+    selected, buying, sellLot, submission = nil, nil, nil, nil
 end
 
 NS.On("OWNED_AUCTIONS_UPDATED", function()
     if not C_AuctionHouse.HasFullOwnedAuctionResults or not C_AuctionHouse.HasFullOwnedAuctionResults() then return end
     local owned = {}
     for _, auction in ipairs(C_AuctionHouse.GetOwnedAuctions() or {}) do owned[auction.auctionID] = auction end
+    for id, post in pairs(awaitingIdentity) do
+        if owned[id] and owned[id].itemKey then
+            recordListing(post, id, owned[id].itemKey.itemID)
+            awaitingIdentity[id] = nil
+        end
+    end
     for _, lot in ipairs(NS.FlipLots()) do
         for id, listing in pairs(lot.listings) do
             local auction = owned[id]
