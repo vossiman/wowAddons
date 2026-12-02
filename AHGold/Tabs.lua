@@ -170,6 +170,7 @@ end
 local function searchFlip(itemID, fallbackName, target, forecast, stamp)
     local ah = AuctionHouseFrame
     if not ahOpen() then return NS.Print("open the auction house to search") end
+    if ah.BuyDialog and ah.BuyDialog:IsShown() then return NS.Print("finish or cancel the current purchase first") end
     if not (ah.SetDisplayMode and AuctionHouseFrameDisplayMode and ah.SetSearchText
             and ah.SearchBar and ah.SearchBar.StartSearch) then
         return NS.Print("Search the Buy tab for " .. fallbackName)

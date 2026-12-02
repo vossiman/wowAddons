@@ -3,10 +3,21 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ahgold.auctionator_snapshots import capture
+from ahgold.auctionator_snapshots import capture, price_tables
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_mixed_realm_layouts_and_chunk_order(self):
+        chunk = b'\xa1A1\xa2Am\x0eAh\xa1A1\x01'
+        raw = b'\n'.join([
+            b'AUCTIONATOR_PRICE_DATABASE = {', b'["__dbversion"] = 8,',
+            b'["Current"] = {', b'"' + chunk + b'",', b'["serialized"] = true,', b'},',
+            b'["Expanded"] = {', b'[1] = {', b'["1"] = {', b'["m"] = 14,',
+            b'["h"] = {', b'["1"] = 1,', b'},', b'},', b'},',
+            b'["version"] = 2,', b'["serialized"] = true,', b'},',
+            b'["Legacy"] = "' + chunk + b'",', b'}'])
+        self.assertEqual(price_tables(raw), {realm: {"1": (14, 1)} for realm in ("Current", "Expanded", "Legacy")})
+
     def test_change_deduplication_realms_and_truncated_save(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

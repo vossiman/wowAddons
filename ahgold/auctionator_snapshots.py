@@ -10,8 +10,7 @@ from pathlib import Path
 # WoW's serializer emits one literal per line, including binary strings with
 # embedded line breaks escaped. Only read the account-wide price database.
 DATABASE = re.compile(rb"^AUCTIONATOR_PRICE_DATABASE\s*=\s*\{\s*$", re.M)
-REALM = re.compile(rb'^\s*\["((?:\\.|[^"\\])*)"\]\s*=\s*\{\s*,?\s*$')
-PART = re.compile(rb'^\s*(?:\[\d+\]\s*=\s*)?"((?:[^"\\]|\\.)*)"\s*,?\s*$')
+LUA_FIELD = re.compile(rb'^\[(?:"((?:\\.|[^"\\])*)"|(\d+))\]\s*=\s*')
 ESCAPE = re.compile(rb'\\(\d{1,3}|.)')
 ESCAPES = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"\\": b"\\", b'"': b'"', b"'": b"'"}
 
@@ -75,48 +74,75 @@ def decode_part(raw):
     return part
 
 
+def saved_table(lines, depth=0):
+    """Read WoW's line-oriented literal tables, preserving numeric chunk indices."""
+    if depth > 32:
+        raise ValueError("excessively nested SavedVariables")
+    result, implicit = {}, 1
+    for raw in lines:
+        value = raw.strip(b" \t\r").removesuffix(b",")
+        if not value:
+            continue
+        if value == b"}":
+            return result
+        match = LUA_FIELD.match(value)
+        if match:
+            name, number = match.groups()
+            key = unescape(name) if name is not None else int(number)
+            value = value[match.end():]
+        else:
+            key, implicit = implicit, implicit + 1
+        if value == b"{":
+            result[key] = saved_table(lines, depth + 1)
+        elif value == b"{}":
+            result[key] = {}
+        elif len(value) >= 2 and value.startswith(b'"') and value.endswith(b'"'):
+            result[key] = unescape(value[1:-1])
+        elif value in (b"true", b"false"):
+            result[key] = value == b"true"
+        else:
+            try:
+                result[key] = int(value)
+            except ValueError:
+                raise ValueError("unsupported SavedVariables field") from None
+    raise ValueError("truncated saved price database")
+
+
+def realm_prices(raw, depth=0):
+    if depth > 32:
+        raise ValueError("excessively nested Auctionator chunks")
+    if isinstance(raw, bytes):
+        raw = decode_part(raw)
+    if not isinstance(raw, dict):
+        raise ValueError("invalid Auctionator realm")
+    prices = {}
+    for key, entry in raw.items():
+        if isinstance(key, int) and raw.get(b"serialized"):
+            prices.update(realm_prices(entry, depth + 1))
+            continue
+        if key in (b"version", b"serialized", b"suffixes"):
+            continue
+        if isinstance(entry, bytes):
+            entry = decode_part(entry)
+        if not isinstance(entry, dict):
+            raise ValueError("invalid Auctionator price entry")
+        price = entry.get(b"m")
+        if type(price) not in (int, float) or not (0 < price <= 2**53) or int(price) != price:
+            continue
+        days = entry.get(b"h")
+        seen = max((int(d) for d in days if (isinstance(d, bytes) and d.isdigit()) or (type(d) is int and d >= 0)), default=None) if isinstance(days, dict) else None
+        prices[key.decode("utf-8") if isinstance(key, bytes) else str(key)] = (int(price), seen)
+    return prices
+
+
 def price_tables(raw):
     start = DATABASE.search(raw)
     if start is None:
         raise ValueError("saved price database missing")
-    tables = {}
-    realm = None
-    serialized = False
-    for line in raw[start.end():].split(b"\n"):
-        line = line.strip(b" \t\r")
-        if not line:
-            continue
-        if realm is None:
-            if line in (b"}", b"},"):
-                return tables
-            if re.fullmatch(rb'\["__dbversion"\]\s*=\s*8,?', line):
-                continue
-            match = REALM.fullmatch(line)
-            if not match:
-                raise ValueError("unsupported Auctionator price database layout")
-            realm = unescape(match[1]).decode("utf-8")
-            tables[realm] = {}
-            serialized = False
-        elif line in (b"}", b"},"):
-            if not serialized:
-                raise ValueError("incomplete or unsupported realm cache")
-            realm = None
-        elif re.fullmatch(rb'\["serialized"\]\s*=\s*true,?', line):
-            serialized = True
-        else:
-            match = PART.fullmatch(line)
-            if not match:
-                raise ValueError("expected a serialized realm chunk")
-            for key, entry in decode_part(unescape(match[1])).items():
-                if not isinstance(entry, dict):
-                    continue
-                price = entry.get(b"m")
-                if type(price) not in (int, float) or not (0 < price <= 2**53) or int(price) != price:
-                    continue
-                days = entry.get(b"h")
-                day = max((int(d) for d in days if isinstance(d, bytes) and d.isdigit()), default=None) if isinstance(days, dict) else None
-                tables[realm][key.decode("utf-8")] = (int(price), day)
-    raise ValueError("truncated saved price database")
+    table = saved_table(iter(raw[start.end():].split(b"\n")))
+    if table.pop(b"__dbversion", None) != 8:
+        raise ValueError("unsupported Auctionator database version")
+    return {name.decode("utf-8"): realm_prices(value) for name, value in table.items()}
 
 
 def capture(directory, addons):
@@ -132,31 +158,37 @@ def capture(directory, addons):
                 PRIMARY KEY(slice_id,item_key)) WITHOUT ROWID;
         """)
         count = 0
+        errors = []
         for path in paths:
-            with db:
-                db.execute("BEGIN IMMEDIATE")
-                stat = path.stat()
-                signature = stat.st_mtime_ns, stat.st_size, stat.st_ino
-                previous = db.execute("SELECT mtime_ns,size,inode FROM auctionator_file WHERE path=?", (str(path),)).fetchone()
-                if signature == previous:
-                    continue
-                realms = price_tables(path.read_bytes())
-                after = path.stat()
-                if signature != (after.st_mtime_ns, after.st_size, after.st_ino):
-                    raise ValueError("Auctionator save changed during read; retry on next check")
-                account = path.parent.parent.name
-                for realm, items in realms.items():
-                    digest = hashlib.sha256(json.dumps(sorted(items.items()), separators=(",", ":")).encode()).hexdigest()
-                    last = db.execute("SELECT digest FROM auctionator_slice WHERE account=? AND realm=? ORDER BY id DESC LIMIT 1",
-                                      (account,realm)).fetchone()
-                    if last == (digest,):
+            try:
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    stat = path.stat()
+                    signature = stat.st_mtime_ns, stat.st_size, stat.st_ino
+                    previous = db.execute("SELECT mtime_ns,size,inode FROM auctionator_file WHERE path=?", (str(path),)).fetchone()
+                    if signature == previous:
                         continue
-                    cur = db.execute("INSERT INTO auctionator_slice(account,realm,saved_ns,observed_at,digest,item_count) VALUES (?,?,?,?,?,?)",
-                                     (account, realm, stat.st_mtime_ns, int(time.time()), digest, len(items)))
-                    db.executemany("INSERT INTO auctionator_price VALUES (?,?,?,?)",
-                                   ((cur.lastrowid, key, price, day) for key,(price,day) in items.items()))
-                    count += 1
-                db.execute("INSERT OR REPLACE INTO auctionator_file VALUES (?,?,?,?)", (str(path), *signature))
+                    realms = price_tables(path.read_bytes())
+                    after = path.stat()
+                    if signature != (after.st_mtime_ns, after.st_size, after.st_ino):
+                        raise ValueError("Auctionator save changed during read; retry on next check")
+                    account = path.parent.parent.name
+                    for realm, items in realms.items():
+                        digest = hashlib.sha256(json.dumps(sorted(items.items()), separators=(",", ":")).encode()).hexdigest()
+                        last = db.execute("SELECT digest FROM auctionator_slice WHERE account=? AND realm=? ORDER BY id DESC LIMIT 1",
+                                          (account,realm)).fetchone()
+                        if last == (digest,):
+                            continue
+                        cur = db.execute("INSERT INTO auctionator_slice(account,realm,saved_ns,observed_at,digest,item_count) VALUES (?,?,?,?,?,?)",
+                                         (account, realm, stat.st_mtime_ns, int(time.time()), digest, len(items)))
+                        db.executemany("INSERT INTO auctionator_price VALUES (?,?,?,?)",
+                                       ((cur.lastrowid, key, price, day) for key,(price,day) in items.items()))
+                        count += 1
+                    db.execute("INSERT OR REPLACE INTO auctionator_file VALUES (?,?,?,?)", (str(path), *signature))
+            except (OSError, ValueError) as exc:
+                errors.append(f"{path}: {exc}")
+        if errors:
+            raise ValueError("; ".join(errors))
         return count
     finally:
         db.close()
