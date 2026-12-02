@@ -102,7 +102,9 @@ class ListviewTests(unittest.TestCase):
             listviews("<script>new Listview({id: 'drops', data: [")
 
     def test_minified_expressions_before_loot(self):
-        for expression in ("const f=s=>/'/g.test(s)", "a && /'/g.test(b)", "foo(); /'/g.test(b)"):
+        for expression in ("const f=s=>/'/g.test(s)", "a && /'/g.test(b)", "foo(); /'/g.test(b)",
+                           "if ((ok)) /'/g.test(b)", "if (ok) x(); else /'/g.test(b)",
+                           "function f(){}/'/g.test(b)", "do /'/g.test(b); while(0)"):
             html = expression + ";new Listview({id:'comments', ...opts, data, method(){}});"
             html += "new Listview({id:'drops',data:[{id:1}]});"
             self.assertEqual(listviews(html, {"drops"}), {"drops": [{"id": 1}]})

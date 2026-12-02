@@ -71,11 +71,20 @@ _REGEXP = re.compile(r"/(?:\\[^\r\n]|\[(?:\\.|[^\]\\\r\n])*\]|[^/\\\[\r\n])+/[a-
 def _tokens(script):
     tokens = []
     pos = 0
+    control_parens = []
+    after_control = False
     while pos < len(script):
         match = _TOKEN.match(script, pos)
-        if match[0] == "/" and (not tokens or tokens[-1] in ("=", "(", ",", ":", "return", "=>", "[", "!", "?", "&", "|", ";", "{", "throw", "case")):
+        if match[0] == "/" and (after_control or not tokens or tokens[-1] in (
+            "=", "(", ",", ":", "return", "=>", "[", "!", "?", "&", "|", ";", "{", "}", "throw", "case", "else", "do"
+        )):
             match = _REGEXP.match(script, pos) or match
         if match.lastgroup != "ignore":
+            after_control = False
+            if match[0] == "(":
+                control_parens.append(bool(tokens and tokens[-1] in ("if", "while", "for", "with")))
+            elif match[0] == ")" and control_parens:
+                after_control = control_parens.pop()
             tokens.append(match[0])
         pos = match.end()
     return tokens
@@ -176,9 +185,9 @@ def _legacy_blocks(scripts):
                 end = _expression_end(tokens, index, {",", "}"}, "Listview option")
                 key = tokens[index]
                 if tokens[index + 1:index + 2] == [":"]:
-                    if key[:1] in ('"', "'"):
-                        key = _literal([key], "Listview option key")
-                    options[key] = tokens[index + 2:end]
+                    key = key.strip("'\"")
+                    if key in {"id", "data", "totalCount"}:
+                        options[key] = tokens[index + 2:end]
                 index = end
                 if tokens[index:index + 1] == [","]:
                     index += 1
@@ -270,6 +279,11 @@ def listviews(html, wanted=None):
         else:
             rows = _literal(data, f"Listview {block_id}")
         _store_block(result, block_id, rows)
+    if wanted:
+        for missing in set(wanted).difference(result):
+            advertised = rf"""(?:\bid|["']id["'])\s*:\s*["']{re.escape(missing)}["']"""
+            if any("Listview" in script and re.search(advertised, script) for script in page.javascript):
+                raise ValueError(f"could not parse advertised Listview {missing}")
     return result
 
 

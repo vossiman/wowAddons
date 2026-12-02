@@ -155,9 +155,11 @@ class RecipeTests(unittest.TestCase):
             {"id": 18560, "name": "Mooncloth", "creates": [14342, 1, 1]}])
         self.pages[TOOLTIP_URL.format(18560)] = _tooltip("<th>95 hours cooldown</th>")
         self.pages[f"{WOWHEAD}/spell=18560"] = _fixture("recipes_mooncloth_spell.html")
-        self.pages[f"{WOWHEAD}/item=14526"] = "new Listview({id:'sold-by',data:[{id:999,name:'Extra',location:[-1]}]});"
+        self.pages[f"{WOWHEAD}/item=14526"] = "new Listview({id:'sold-by',data:[{id:999,name:'Extra',location:[-1],cost:[[529]]},{id:11189,name:'Qia',location:[]}]});"
         skills, _, _ = build_recipes([], {618: "Winterspring"}, self.get, self.issues)
         extra = next(v for v in skills["Mooncloth|14342"]["source_detail"] if v["id"] == 999)
+        self.assertEqual(len(skills["Mooncloth|14342"]["source_detail"]), 2)
+        self.assertEqual(extra["price"], 529)
         self.assertIsNone(extra["zone_id"])
         self.assertTrue(any(i.get("npc_id") == 999 and i["kind"] == "missing_vendor_locality" for i in self.issues))
 

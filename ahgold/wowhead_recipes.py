@@ -210,7 +210,7 @@ def _source_detail(views, items, zones):
         for more in item.get("sourcemore") or [{}]:
             if not isinstance(more, dict):
                 continue
-            kind, entity_id, zone_id = more.get("t"), more.get("ti"), more.get("z")
+            kind, entity_id, zone_id = more.get("t"), more.get("ti"), _positive_id(more.get("z"))
             source_code = more.get("source", source)
             vendor = more.get("n") if kind == 1 and source_code == 5 else None
             reputation = more.get("reputation", item.get("reputation"))
@@ -235,7 +235,7 @@ def _source_detail(views, items, zones):
                 "sourcemore": more or None,
             })
     for npc in views.get("taught-by-npc", []):
-        locations = npc.get("location") or []
+        locations = [z for z in npc.get("location") or [] if _positive_id(z)]
         for zone_id in locations or [None]:
             details.append({
                 "source": 6, "type": 1, "id": npc.get("id"), "name": npc.get("name"),
@@ -266,11 +266,11 @@ def _teaching_item(get, item_id, zones, details, issues):
         locations = [z for z in vendor.get("location") or [] if _positive_id(z)]
         for zone_id in locations or [None]:
             record = next((d for d in related if d.get("npc_id") == vendor["id"]
-                           and d.get("zone_id") in (zone_id, None)), None)
+                           and (zone_id is None or d.get("zone_id") in (zone_id, None))), None)
             if record is None:
                 record = {key: related[0].get(key) for key in
                           ("item_id", "item_name", "reputation", "required_level", "bind")}
-                record.update(zone_id=None, zone=None, locality=None)
+                record.update(zone_id=None, zone=None, locality=None, price=None)
                 details.append(record)
                 related.append(record)
                 if placeholder and placeholder in details:
@@ -282,6 +282,8 @@ def _teaching_item(get, item_id, zones, details, issues):
             if vendor.get("cost") is not None:
                 record["cost"] = vendor["cost"]
                 cost = vendor["cost"]
+                if isinstance(cost, list) and len(cost) == 1 and isinstance(cost[0], list):
+                    cost = cost[0]
                 if isinstance(cost, list) and cost and type(cost[0]) is int:
                     record["price"] = cost[0]
                 elif type(cost) is int:
