@@ -129,6 +129,15 @@ local NS = {
     Tabs = {},
 }
 
+local events, hooks = {}, {}
+NS.On = function(event, fn) events[event] = fn end
+UnitGUID = function() return "bank-alt" end
+time, date = os.time, os.date
+for _, method in ipairs({"StartCommoditiesPurchase", "ConfirmCommoditiesPurchase", "CancelCommoditiesPurchase", "ConfirmPostCommodity"}) do
+    C_AuctionHouse[method] = noop
+end
+hooksecurefunc = function(_, method, fn) hooks[method] = fn end
+assert(loadfile("AHGold/FlipLedger.lua"))(nil, NS)
 assert(loadfile("AHGold/Tabs.lua"))(nil, NS)
 assert(loadfile("AHGold/Window.lua"))(nil, NS)
 
@@ -272,6 +281,46 @@ check("Flip opens a live search for the clicked row", function()
     equal(0, state.postCalls)
     state.age = 91
     equal(0, #NS.Tabs.Flip())
+end)
+
+check("Backlog records a confirmed lot once at its quoted total and prepares a capped resale", function()
+    local id = 101
+    AHGoldDB.flipBooks = nil
+    NS.SelectFlipPurchase(id, "Turtle Scale", 500)
+    hooks.StartCommoditiesPurchase(id, 3)
+    events.COMMODITY_PRICE_UPDATED(355, 1066)
+    hooks.ConfirmCommoditiesPurchase(id, 3)
+    events.COMMODITY_PURCHASED(id, 3)
+    events.COMMODITY_PURCHASE_SUCCEEDED()
+    local book = NS.FlipLots()
+    equal(1, #book)
+    equal(1066, book[1].total)
+    equal(3, NS.FlipUnlisted(book[1]))
+    local quantity, price
+    local sell = AuctionHouseFrame.CommoditiesSellFrame
+    sell.IsShown = function() return true end
+    sell.QuantityInput = { SetQuantity = function(_, n) quantity = n end }
+    sell.PriceInput = { SetAmount = function(_, n) price = n end }
+    AuctionHouseFrame.SetPostItem = function(_, location) sell.GetItem = function() return location end end
+    SlashCmdList.AHGOLD("backlog")
+    NS.Tabs.Backlog()[1].action()
+    equal(3, quantity)
+    equal(500, price)
+    equal(0, state.postCalls)
+    hooks.PostCommodity({bag=0,slot=1}, 3, 2, price)
+    equal(3, NS.FlipUnlisted(book[1]))
+    events.AUCTION_HOUSE_AUCTION_CREATED(999)
+    equal(1, NS.FlipUnlisted(book[1]))
+    events.AUCTION_CANCELED(999)
+    equal(3, NS.FlipUnlisted(book[1]))
+    hooks.StartCommoditiesPurchase(id, 1)
+    events.COMMODITY_PRICE_UPDATED(355, 355)
+    hooks.ConfirmCommoditiesPurchase(id, 1)
+    events.COMMODITY_PURCHASE_FAILED()
+    events.COMMODITY_PURCHASE_SUCCEEDED()
+    equal(1, #book)
+    UnitGUID = function() return "other-alt" end
+    equal(0, #NS.FlipLots())
 end)
 
 if failures > 0 then

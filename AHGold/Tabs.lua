@@ -157,7 +157,7 @@ function NS.ClearFlipSearch()
     searchedItem, browseReady = nil, false
 end
 
-local function searchFlip(itemID, fallbackName)
+local function searchFlip(itemID, fallbackName, target)
     local ah = AuctionHouseFrame
     if not ahOpen() then return NS.Print("open the auction house to search") end
     if not (ah.SetDisplayMode and AuctionHouseFrameDisplayMode and ah.SetSearchText
@@ -166,6 +166,7 @@ local function searchFlip(itemID, fallbackName)
     end
     local getName = C_Item and C_Item.GetItemNameByID
     local name = (getName and getName(itemID)) or fallbackName
+    NS.SelectFlipPurchase(itemID, name, target)
     searchedItem, browseReady = itemID, false
     ah:SetDisplayMode(AuctionHouseFrameDisplayMode.Buy)
     local categories = ah.GetCategoriesList and ah:GetCategoriesList()
@@ -211,7 +212,7 @@ function NS.Tabs.Flip()
             left = label,
             right = range,
             actionText = "Search",
-            action = function() searchFlip(id, name) end,
+            action = function() searchFlip(id, name, target) end,
             tip = string.format("%s\nSnapshot ask: %s each\nBuy range: %s – %s (cheaper is fine)\nResale target: %s each\nMargin at ceiling after AH cut: %s each, before deposits\n7-day median ask: %s (%d hourly samples)\n%d units traded in 24h; ask at target or higher with sales in %d sampled hours.",
                 name, NS.Money(ask), NS.Money(low), NS.Money(ceiling), NS.Money(target),
                 NS.Money(target * NS.CUT - ceiling), NS.Money(median), samples, volume, hits),
@@ -221,4 +222,55 @@ function NS.Tabs.Flip()
     local header = #rows > 0 and "Click an item for live auctions." or "No qualifying flips in the sampled items."
     if (data.flipMisses or 0) > 0 then header = header .. " Some histories unavailable." end
     return rows, string.format("%s  Snapshot: %d min old.", header, age)
+end
+
+local function prepareResale(lot)
+    if not ahOpen() then return NS.Print("open the auction house to list this lot") end
+    local frame = AuctionHouseFrame.CommoditiesSellFrame
+    if not (frame and frame.QuantityInput and frame.PriceInput and AuctionHouseFrame.SetPostItem) then
+        return NS.Print("open the auction house Sell tab to list this lot")
+    end
+    for _, entry in ipairs(bagItems()) do
+        if entry.id == lot.id then
+            local location = ItemLocation:CreateFromBagAndSlot(entry.bag, entry.slot)
+            if C_Item.DoesItemExist(location) and C_Item.GetItemID(location) == lot.id
+                and C_AuctionHouse.IsSellItemValid(location, false)
+                and C_AuctionHouse.GetItemCommodityStatus(location) == Enum.ItemCommodityStatus.Commodity then
+                local quantity = math.min(NS.FlipUnlisted(lot), C_AuctionHouse.GetAvailablePostCount(location) or 0)
+                if quantity < 1 then return NS.Print("no units available to list") end
+                AuctionHouseFrame:SetPostItem(location)
+                local chosen = frame:GetItem()
+                if not frame:IsShown() or not chosen or not C_Item.DoesItemExist(chosen)
+                    or C_Item.GetItemID(chosen) ~= lot.id then
+                    return NS.Print("could not open the listing for " .. lot.name)
+                end
+                frame.QuantityInput:SetQuantity(quantity)
+                frame.PriceInput:SetAmount(lot.target)
+                NS.SetFlipSellLot(lot)
+                return
+            end
+        end
+    end
+    NS.Print("collect your purchase from the mailbox and check your bags")
+end
+
+function NS.Tabs.Backlog()
+    local rows, book = {}, NS.FlipLots()
+    if #book == 0 then return rows, "Search in Flip Buy, then complete a purchase to record it here." end
+    for i = #book, 1, -1 do
+        local lot = book[i]
+        local remaining = NS.FlipUnlisted(lot)
+        local paid = lot.total and NS.Money(lot.total / lot.quantity) or "unknown"
+        local status = remaining == 0 and "Listed" or ("Target " .. NS.Money(lot.target))
+        rows[#rows + 1] = {
+            left = string.format("%s x%d", lot.name, lot.quantity),
+            right = "Paid " .. paid .. " ea  /  " .. status,
+            tip = string.format("%s\nBought: %s\n%d units for %s total (average %s each)\nListed via Backlog: %d / %d\nResale target: %s each",
+                lot.name, date("%Y-%m-%d %H:%M", lot.bought), lot.quantity,
+                lot.total and NS.Money(lot.total) or "unknown", paid, lot.quantity - remaining, lot.quantity, NS.Money(lot.target)),
+            actionText = "List",
+            action = remaining > 0 and function() prepareResale(lot) end or nil,
+        }
+    end
+    return rows, "Purchase lots • List opens a resale draft. Check quantity and price, then post."
 end

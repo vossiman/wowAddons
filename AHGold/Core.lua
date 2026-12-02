@@ -37,6 +37,7 @@ function NS.Money(copper)
     local sign = copper < 0 and "-" or ""
     copper = math.abs(copper)
     local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
+    if g > 0 and c > 0 then return string.format("%s%d|cffffd700g|r %02d|cffc7c7cfs|r %02d|cffeda55fc|r", sign, g, s, c) end
     if g > 0 then return string.format("%s%d|cffffd700g|r %02d|cffc7c7cfs|r", sign, g, s) end
     if s > 0 then return string.format("%s%d|cffc7c7cfs|r %02d|cffeda55fc|r", sign, s, c) end
     return string.format("%s%d|cffeda55fc|r", sign, c)

@@ -4,6 +4,8 @@ At the auction house, **Flip** (or `/ahg flip`) shows discounted commodities for
 
 Run `python3 ahgold/ahgold.py wowhead` to update the recipe, item-source, and NPC datasets. Run `python3 ahgold/ahgold.py export` to write the game addon data, then use `/reload` in the client. The hourly auction timer only collects prices and exports the last available datasets.
 
+**Flip → Backlog** (or `/ahg backlog`) keeps purchase lots for the current character. Search an item from Flip Buy and confirm its purchase in the auction house. The ledger records the quantity and confirmed quote total; hover a lot for its cost and resale target. After collecting the purchase from mail, click **List** to prepare a native Sell form capped to available and unlisted units. Check the draft before posting. Listed quantities count auctions submitted from that draft; they do not represent completed sales.
+
 The importer reads spell tooltips from the public Nether endpoint. For HTML it requests raw pages already indexed by Firecrawl using `FIRECRAWL_API_KEY` from the process environment. Firecrawl searches its previous seven days of indexed pages. The report lists missing pages. An alternative is to pass an archive supplied by the data publisher:
 
 ```sh

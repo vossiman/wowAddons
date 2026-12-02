@@ -42,6 +42,7 @@ local function button(text, width, onClick)
 end
 
 local Refresh
+local flipMode = "Buy"
 
 local tabButtons, last = {}, nil
 for _, name in ipairs({ "Flip", "Sell", "Craft", "Farm" }) do
@@ -81,6 +82,15 @@ local reset = button("Reset tracker", 100, function()
 end)
 reset:SetPoint("RIGHT", filter, "LEFT", -4, 0)
 
+local function setFlipMode(mode)
+    flipMode, offset = mode, 0
+    Refresh()
+end
+local flipBuy = button("Buy", 58, function() setFlipMode("Buy") end)
+local backlog = button("Backlog", 80, function() setFlipMode("Backlog") end)
+backlog:SetPoint("TOPRIGHT", -34, -34)
+flipBuy:SetPoint("RIGHT", backlog, "LEFT", -4, 0)
+
 local lines = {}
 for i = 1, ROWS do
     local line = CreateFrame("Frame", nil, win)
@@ -103,7 +113,7 @@ for i = 1, ROWS do
         if row and row.action then row.action() end
     end)
     line:SetScript("OnMouseUp", function(self, mouse)
-        if mouse == "LeftButton" and current == "Flip" and self.row then self.row.action() end
+        if mouse == "LeftButton" and current == "Flip" and flipMode == "Buy" and self.row and self.row.action then self.row.action() end
     end)
     line:SetScript("OnEnter", function(self)
         if not self.row or not self.row.tip then return end
@@ -118,7 +128,12 @@ end
 Refresh = function()
     if not win:IsShown() then return end
     local text
-    rows, text = NS.Tabs[current]()
+    local view = current == "Flip" and flipMode == "Backlog" and "Backlog" or current
+    rows, text = NS.Tabs[view]()
+    flipBuy:SetShown(current == "Flip")
+    backlog:SetShown(current == "Flip")
+    flipBuy:SetEnabled(flipMode ~= "Buy")
+    backlog:SetEnabled(flipMode ~= "Backlog")
     offset = math.max(0, math.min(offset, #rows - ROWS))
     header:SetText(text)
     for name, b in pairs(tabButtons) do b:SetEnabled(name ~= current) end
@@ -158,7 +173,7 @@ local function open(tab)
 end
 
 NS.On("BAG_UPDATE_DELAYED", function()
-    if current == "Sell" then Refresh() end
+    if current == "Sell" or (current == "Flip" and flipMode == "Backlog") then Refresh() end
 end)
 NS.On("AUCTION_HOUSE_SHOW", function() open("Flip") end)
 function NS.RefreshFlip()
@@ -172,6 +187,7 @@ NS.On("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", updateFlipPrices)
 NS.On("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", updateFlipPrices)
 NS.On("AUCTION_HOUSE_CLOSED", function()
     NS.ClearFlipSearch()
+    NS.CloseFlipLedger()
     Refresh()
 end)
 NS.On("ZONE_CHANGED_NEW_AREA", function()
@@ -185,7 +201,10 @@ SlashCmdList["AHGOLD"] = function(msg)
         AHGoldDB.kph = math.max(10, math.min(300, tonumber(arg)))
         NS.Print("farm spots now ranked at " .. AHGoldDB.kph .. " kills per hour")
         Refresh()
-    elseif cmd == "flip" or cmd == "sell" or cmd == "farm" or cmd == "craft" then
+    elseif cmd == "backlog" or cmd == "flip" then
+        flipMode = cmd == "backlog" and "Backlog" or "Buy"
+        open("Flip")
+    elseif cmd == "sell" or cmd == "farm" or cmd == "craft" then
         open(cmd:sub(1, 1):upper() .. cmd:sub(2))
     elseif cmd == "reset" then
         NS.ResetSession()
