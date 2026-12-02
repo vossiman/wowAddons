@@ -221,28 +221,22 @@ def flip_forecast(series, snapshot_ms, current_ask):
     anchor = snapshot_ms // hour
     prices = {t // hour: price for t, price in zip(series["t"], series["ask"])
               if t < snapshot_ms and price and price > 0}
-    forecast, baselines = [], []
+    forecast = []
     for horizon in (6, 24):
-        outcomes, recent_levels = [], []
+        outcomes = []
         for days_ago in range(1, 31):
             start = anchor - days_ago * 24
             past = prices.get(start)
             later = prices.get(start + horizon)
-            if anchor - 7 * 24 <= start + horizon < anchor and later:
-                recent_levels.append(later)
             if (start + horizon < anchor and past and later
                     and current_ask * 0.8 <= past <= current_ask * 1.2):
                 outcomes.append(current_ask * later / past)
-        baseline = len(outcomes) < 5 and len(recent_levels) >= 5
-        baselines.append(int(baseline))
-        if baseline:
-            outcomes = recent_levels
         if len(outcomes) >= 5:
             quartiles = statistics.quantiles(outcomes, n=4, method="inclusive")
             forecast.extend([len(outcomes), *(round(value) for value in quartiles)])
         else:
             forecast.extend([len(outcomes), 0, 0, 0])
-    return forecast + baselines
+    return forecast
 
 
 def flip_shortlist(rows, snapshot_ms, history):

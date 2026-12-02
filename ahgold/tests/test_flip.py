@@ -34,10 +34,10 @@ class FlipTests(unittest.TestCase):
         prices[anchor] = prices[anchor + 6] = 9000
         series = {"t": [t*hour for t in prices], "ask": list(prices.values())}
         self.assertEqual(cli.flip_forecast(series, anchor*hour, 100),
-                         [10, 70, 70, 70, 9, 100, 100, 100, 0, 0])
+                         [10, 70, 70, 70, 9, 100, 100, 100])
         self.assertEqual(cli.flip_forecast(series, anchor*hour, 20),
-                         [7, 70, 70, 70, 7, 100, 100, 100, 1, 1])
-        self.assertEqual(cli.flip_forecast({"t": [], "ask": []}, anchor*hour, 100), [0]*10)
+                         [0]*8)
+        self.assertEqual(cli.flip_forecast({"t": [], "ask": []}, anchor*hour, 100), [0]*8)
 
     def test_incomplete_history_is_skipped(self):
         row = dict(id=1, name="Test", ask=390, commodity=True, vol24=800, s=[500] * 24)

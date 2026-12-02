@@ -57,6 +57,7 @@ local function newFrame(frameType, name, parent)
         frame[method] = noop
     end
     function frame.SetScript(self, event, fn) self.scripts[event] = fn end
+    function frame.GetStringHeight() return 64 end
     function frame.SetText(self, text) self.text = text end
     function frame.SetShown(self, shown) self.shown = shown end
     function frame.IsShown(self) return self.shown end

@@ -139,7 +139,7 @@ Refresh = function()
     local view = current == "Flip" and flipMode == "Backlog" and "Backlog" or current
     rows, text, plan = NS.Tabs[view]()
     planText:SetText(plan or "")
-    local extra = plan and 60 or 0
+    local extra = plan and math.ceil(planText:GetStringHeight()) + 6 or 0
     win:SetHeight(96 + ROWS * ROW_HEIGHT + extra)
     flipBuy:SetShown(current == "Flip")
     backlog:SetShown(current == "Flip")

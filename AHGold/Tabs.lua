@@ -180,12 +180,14 @@ end
 
 local function forecastLine(f, first, horizon, quantity, spend)
     local n, low, middle, high = f[first] or 0, f[first+1], f[first+2], f[first+3]
+    if f[horizon == 6 and 20 or 21] == 1 then
+        return string.format("+%dh: no supported forecast for this entry price", horizon)
+    end
     if n < 5 or not middle then
         return string.format("+%dh: insufficient history (%d comparable days)", horizon, n)
     end
-    local method = f[horizon == 6 and 20 or 21] == 1 and "same-hour baseline" or "similar entries"
-    local text = string.format("+%dh: %s each (%s – %s, %d %s)", horizon,
-        NS.Money(middle), NS.Money(low), NS.Money(high), n, method)
+    local text = string.format("+%dh: %s each (%s – %s, %d similar days)", horizon,
+        NS.Money(middle), NS.Money(low), NS.Money(high), n)
     if quantity > 0 then
         text = text .. "   Profit if sold: " .. NS.Money(math.floor(quantity * middle * NS.CUT) - spend)
     end
@@ -193,6 +195,7 @@ local function forecastLine(f, first, horizon, quantity, spend)
 end
 
 local function flipPlan(f, price, live, available, quotedTotal, quotedQty)
+    if not f[19] then return "Refresh the export for wallet sizing and forecasts." end
     local wallet = GetMoney and NS.Safe(GetMoney())
     if not wallet then return "Wallet unavailable." end
     -- Size one position conservatively; the browse total spans multiple price tiers.
@@ -201,14 +204,15 @@ local function flipPlan(f, price, live, available, quotedTotal, quotedQty)
     local quantity = math.min(math.floor(limit / price), liquidity, f[11] or 0, available or math.huge)
     if price > f[5] then quantity = 0 end
     local spend = quantity * price
-    local description = live and "Live plan: up to" or "Snapshot plan: up to"
+    local description = live and "Est. at lowest ask: up to" or "Snapshot estimate: up to"
     if quotedTotal and quotedQty and quotedQty > 0 then
         quantity, spend = quotedQty, quotedTotal
         description = "Quoted order:"
     end
     return string.format("Wallet %s   •   %s %d units   •   Spend %s   •   Left %s",
         NS.Money(wallet), description, quantity, NS.Money(spend), NS.Money(wallet - spend))
-        .. "\n" .. forecastLine(f, 12, 6, quantity, spend)
+        .. "\nAt resale target (if all sell): " .. NS.Money(math.floor(quantity * f[6] * NS.CUT) - spend) .. " profit before deposits"
+        .. "\nSnapshot outlook " .. forecastLine(f, 12, 6, quantity, spend)
         .. "\n" .. forecastLine(f, 16, 24, quantity, spend)
 end
 
