@@ -77,7 +77,7 @@ def _page(get, issues, entity, entity_id, blocks, *, mapper=False):
     try:
         if not isinstance(html, str) or not html.strip():
             raise ValueError("empty response")
-        views = listviews(html)
+        views = listviews(html, blocks)
         info = PAGE_INFO.search(html)
         name = None
         if info:
@@ -144,7 +144,7 @@ def _discovered_npcs(sources, issues):
                              "invalid NPC ID in item source", block=block, row_id=npc_id)
                     continue
                 npc = discovered[npc_id]
-                for field in ("name", "minlevel", "maxlevel", "react"):
+                for field in ("name", "minlevel", "maxlevel", "react", "classification", "type"):
                     if row.get(field) is not None:
                         npc.setdefault(field, row[field])
     return discovered
@@ -247,16 +247,21 @@ def _npc_records(mob, hints, zones, get, issues, wowhead_items):
     )
     mob["name"] = name or hints.get("name") or mob.get("name") or str(npc_id)
     infobox = INFOBOX.search(html)
-    details = unescape(re.sub(r"<[^>]*>", "", infobox[1])) if infobox else ""
+    details = unescape(re.sub(r"<[^>]*>", " ", infobox[1])) if infobox else ""
     level = LEVEL.search(details)
     if level:
         mob["lo"], mob["hi"] = int(level[1]), int(level[2] or level[1])
     else:
         mob["lo"] = hints.get("minlevel", mob.get("lo", 0))
         mob["hi"] = hints.get("maxlevel", mob.get("hi", mob["lo"]))
+    for field in ("classification", "type"):
+        if hints.get(field) is not None:
+            mob[field] = hints[field]
     react = hints.get("react")
     if isinstance(react, list) and len(react) == 2:
-        mob["fac"] = "".join(faction for faction, value in zip("AH", react) if value == 1)
+        previous = mob.get("fac", "")
+        mob["fac"] = "".join(faction for faction, value in zip("AH", react)
+                             if value == 1 or (value is None and faction in previous))
 
     sources = mob["sources"]
     coords, area_id, primary_zone, count = _spawn_coords(maps, zones, issues, url, npc_id)
@@ -331,7 +336,7 @@ def build_drops(vanilla, sources, zones, market_rows, get, issues):
     for npc_id, hints in sorted(_discovered_npcs(sources, issues).items()):
         mob = mobs.get(npc_id)
         if mob is None:
-            mob = dict(id=npc_id, fac="", zone="", spawns=0, respawn=0, coin=0,
+            mob = dict(id=npc_id, classification=None, type=None, fac="", zone="", spawns=0, respawn=0, coin=0,
                        sources=dict.fromkeys(("loot", "skin", "spawns", "respawn", "coin", "items")))
         try:
             _npc_records(mob, hints, zones, get, issues, wowhead_items)
@@ -366,6 +371,6 @@ def build_drops(vanilla, sources, zones, market_rows, get, issues):
             labels.update(item_sources.get(str(item_id), ()))
         mob["sources"]["items"] = _metadata_source(labels)
         used = {value for value in mob["sources"].values() if value is not None}
-        mob["source"] = _summary(used)
+        mob["source"] = _summary(used) if used else "wowhead"
         all_sources.update(used)
     return dict(mobs=list(mobs.values()), items=items, source=_summary(all_sources))

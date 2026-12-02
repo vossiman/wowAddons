@@ -105,8 +105,7 @@ def backtest(series, buy_hours):
             if len(window) < 18:
                 continue
             target = buy * (1 + markup)
-            first = next((j for j, p in enumerate(window) if p[1] >= target), None)
-            if first is not None and sum(p[2] for p in window[first:]) > 0:
+            if any(price >= target and sold > 0 for _, price, sold, _ in window):
                 rets.append(CUT * (1 + markup) - 1)
             else:
                 rets.append(window[-1][1] * CUT / buy - 1)

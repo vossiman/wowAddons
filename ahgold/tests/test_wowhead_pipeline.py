@@ -43,7 +43,10 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(warm["cache"]["hits"], len(pages))
                 original = (directory / "recipe_skill.json").read_bytes()
                 archive = directory / "bad" / "www.wowhead.com/forever/spells/professions"
-                archive.mkdir(parents=True)
+                for url, page in pages.items():
+                    file = directory / "bad" / url.removeprefix("https://")
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text(page)
                 (archive / "blacksmithing").write_text("incomplete")
                 with self.assertRaisesRegex(ValueError, "blacksmithing"):
                     wowhead.run(directory, source, recipes, directory / "bad")
@@ -54,7 +57,7 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(report["inputs"]["archive"], str(directory / "bad"))
                 self.assertEqual(len(report["inputs"]["recipe_sha256"]), 64)
 
-                (archive / "blacksmithing").unlink()
+                (archive / "blacksmithing").write_text(pages[f"{WOWHEAD}/spells/professions/blacksmithing"])
                 (archive.parents[1] / "npc=2760").write_text("<html>wrong page</html>")
                 published = (directory / "drops.json").read_bytes()
                 with self.assertRaisesRegex(ValueError, "incomplete page coverage"):

@@ -154,7 +154,8 @@ class DropTests(unittest.TestCase):
             {"id": 11, "count": 1},
             {"id": 12, "count": 1, "outof": 10, "stack": [2, 1]},
         ])
-        second = '<div id="infobox-contents-0"><ul><li>Respawn time: 4 min 30 sec</li></ul></div>'
+        second = ('<div id="infobox-contents-0"><ul><li>Level: 38 - 39</li>'
+                  '<li>Classification: Normal</li><li>Respawn time: 4 min 30 sec</li><li>Type: Beast</li></ul></div>')
         second += listview("skinning", [{"id": 13, "count": 10, "outof": 10}])
         second += """
 <script>
@@ -182,6 +183,7 @@ var g_mapperData = {
         self.assertEqual(one["sources"]["loot"], "mixed")
         self.assertEqual(list(one["loot_meta"]), ["10"])
         self.assertEqual([issue["kind"] for issue in issues], ["invalid_sample", "invalid_stack"])
+        self.assertEqual((two["lo"], two["hi"]), (38, 39))
         self.assertEqual(two["skin"], [[13, 1]])
         self.assertEqual(two["skin_meta"]["13"]["outof"], 10)
         self.assertEqual((two["zone"], two["spawns"], two["respawn"], two["fac"]), ("Named zone", 2, 270, "A"))

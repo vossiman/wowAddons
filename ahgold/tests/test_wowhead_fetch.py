@@ -53,6 +53,9 @@ class FetchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing archive page"):
             cache.get(URL + "0")
         self.transport.assert_not_called()
+        PageCache(self.root / "cache", transport=self.transport).get(URL + "0")
+        with self.assertRaisesRegex(ValueError, "missing archive page"):
+            cache.get(URL + "0")
 
     def test_failed_write_preserves_old_file(self):
         path = self.root / "published.json"

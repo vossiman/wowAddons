@@ -162,8 +162,8 @@ def _tooltip_metadata(html):
 
 
 def _detail_page(page, spell):
-    views = listviews(page)
     source_blocks = ("taught-by-item", "taught-by-npc")
+    views = listviews(page, source_blocks)
     expected = f"g_spells[{spell}].tooltip_enus"
     if expected not in page and not any(block in views for block in source_blocks):
         raise ValueError("spell detail page is missing spell data")
@@ -202,7 +202,7 @@ def _source_detail(views, items, zones):
     details = []
     for item in views.get("taught-by-item", []):
         item_id = item.get("id")
-        equip = items.get(str(item_id), {}).get("jsonequip", {})
+        equip = items.get(str(item_id), {}).get("jsonequip") or {}
         sources = item.get("source") or []
         source = sources[0] if isinstance(sources, list) and len(sources) == 1 else None
         if type(sources) is int:
@@ -249,7 +249,7 @@ def _teaching_item(get, item_id, zones, details, issues):
     """Fill vendor and learning requirements from the pattern itself."""
     url = f"{WOWHEAD}/item={item_id}"
     def parse(page):
-        views = listviews(page)
+        views = listviews(page, {"sold-by"})
         identity = re.search(r"g_pageInfo\s*=\s*\{\s*type\s*:\s*3\s*,\s*typeId\s*:\s*(\d+)", page)
         if identity and int(identity[1]) != item_id:
             raise ValueError("unexpected teaching item")
@@ -258,13 +258,21 @@ def _teaching_item(get, item_id, zones, details, issues):
         return views.get("sold-by", [])
     vendors = _required_page(get, parse, issues, url, item_id, optional=True) or []
     related = [d for d in details if d.get("item_id") == item_id]
+    placeholder = next((d for d in related if not d.get("id") and d.get("source") in (5, None)), None)
     for vendor in vendors:
-        for zone_id in vendor.get("location") or [None]:
+        if not _positive_id(vendor.get("id")) or not isinstance(vendor.get("name"), str) or not vendor["name"]:
+            _issue(issues, "missing_detail_page", url, item_id, "sold-by row lacks vendor identity")
+            continue
+        locations = [z for z in vendor.get("location") or [] if _positive_id(z)]
+        for zone_id in locations or [None]:
             record = next((d for d in related if d.get("npc_id") == vendor["id"]
                            and d.get("zone_id") in (zone_id, None)), None)
             if record is None:
-                record = {"item_id": item_id, "item_name": related[0]["item_name"]}
+                record = dict(placeholder or {"item_id": item_id, "item_name": related[0]["item_name"]})
                 details.append(record)
+                related.append(record)
+                if placeholder and placeholder in details:
+                    details.remove(placeholder)
             record.update(source=5, npc_id=vendor["id"], vendor=vendor["name"],
                           id=vendor["id"], name=vendor["name"], type=1)
             if zone_id:
@@ -305,7 +313,7 @@ def _recipe_metadata(row, zones, get, issues):
     tooltip_url = TOOLTIP_URL.format(spell)
     html = _required_page(get, _tooltip, issues, tooltip_url, spell)
     cooldown, bind, level = _tooltip_metadata(html)
-    unknown_cooldown = cooldown is None and "<!--cooldownText-->" in html
+    unknown_cooldown = cooldown is None and "<!--cooldownText-->" in html.partition("<!--ndstart-->")[0]
     if unknown_cooldown:
         _issue(issues, "unknown_cooldown", tooltip_url, spell, "could not read cooldown duration")
 

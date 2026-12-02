@@ -65,8 +65,20 @@ def _scripts(html):
     return page
 
 
+_REGEXP = re.compile(r"/(?:\\[^\r\n]|\[(?:\\.|[^\]\\\r\n])*\]|[^/\\\[\r\n])+/[a-z]*")
+
+
 def _tokens(script):
-    return [match[0] for match in _TOKEN.finditer(script) if match.lastgroup != "ignore"]
+    tokens = []
+    pos = 0
+    while pos < len(script):
+        match = _TOKEN.match(script, pos)
+        if match[0] == "/" and (not tokens or tokens[-1] in ("=", "(", ",", ":", "return", "=>", "[", "!")):
+            match = _REGEXP.match(script, pos) or match
+        if match.lastgroup != "ignore":
+            tokens.append(match[0])
+        pos = match.end()
+    return tokens
 
 
 def _expression_end(tokens, start, stops, context):
@@ -111,6 +123,8 @@ def _literal(tokens, context):
                 token[1:-1],
             )
             token = '"' + inner + '"'
+        elif token.startswith('"'):
+            token = re.sub(r"\\[\s\S]", lambda m: "'" if m[0] == "\\'" else m[0], token)
         elif after == ":" and _BARE_KEY.fullmatch(token):
             token = json.dumps(token)
         elif token == "," and after in ("}", "]"):
@@ -150,7 +164,8 @@ def _legacy_blocks(scripts):
                 index += 1
                 continue
             if tokens[index + 3:index + 4] != ["{"]:
-                raise ValueError("Listview: expected an options object")
+                index += 3
+                continue
             index += 4
             options = {}
             while index < len(tokens) and tokens[index] != "}":
@@ -167,10 +182,13 @@ def _legacy_blocks(scripts):
                 options[key] = tokens[start:index]
                 if tokens[index:index + 1] == [","]:
                     index += 1
-            if tokens[index:index + 2] != ["}", ")"]:
+            if tokens[index:index + 2] == ["}", ","]:
+                index = _expression_end(tokens, index + 2, {")"}, "Listview constructor") - 1
+            if tokens[index + 1:index + 2] != [")"]:
                 raise ValueError("Listview: truncated or malformed constructor")
             index += 2
-            if "id" in options:
+            identifier = options.get("id", [])
+            if len(identifier) == 1 and identifier[0][:1] in ('"', "'"):
                 block_id = _literal(options["id"], "Listview id")
                 yield block_id, options
 
@@ -229,7 +247,7 @@ def spell_rows(html, *, expected_count=None):
     return rows
 
 
-def listviews(html):
+def listviews(html, wanted=None):
     """Return static Listview rows keyed by block ID for HTML or recorded JSON.
 
     Wowhead's dynamic community tabs may reference external arrays. Absent
@@ -238,9 +256,12 @@ def listviews(html):
     page = _scripts(html)
     result = {}
     for block_id, block in _json_blocks(page.list_pages):
-        _store_block(result, block_id, block.get("data"))
+        if wanted is None or block_id in wanted:
+            _store_block(result, block_id, block.get("data"))
 
     for block_id, options in _legacy_blocks(page.javascript):
+        if wanted is not None and block_id not in wanted:
+            continue
         data = options.get("data", [])
         if isinstance(block_id, str) and block_id in _DYNAMIC_TABS and data[:1] != ["["]:
             continue
@@ -278,7 +299,7 @@ def mapper_data(html):
 
 def zones(html):
     """Return the integer zone ID to name mapping from the zones Listview."""
-    rows = listviews(html).get("zones")
+    rows = listviews(html, {"zones"}).get("zones")
     if not rows:
         raise ValueError("Missing or empty zones Listview")
     result = {}

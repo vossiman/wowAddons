@@ -101,6 +101,12 @@ class ListviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unclosed script"):
             listviews("<script>new Listview({id: 'drops', data: [")
 
+    def test_only_requested_static_tabs_are_decoded(self):
+        html = r"""const rx = /'/g; new Listview({id: currentTab, data: pages});
+        new Listview({id: 'guides', data: loadGuides()});
+        new Listview({id: 'drops', data: [{name:"King\'s herb"}]}, options);"""
+        self.assertEqual(listviews(html, {"drops"}), {"drops": [{"name": "King's herb"}]})
+
     def test_parses_recorded_json_listviews(self):
         expected = {45: "Arathi Highlands", 618: "Winterspring", 16591: "Riverglades"}
         page = fixture("zones.html")

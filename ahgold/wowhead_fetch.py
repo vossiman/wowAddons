@@ -1,5 +1,6 @@
 """Resumable raw-page acquisition for the Forever importer."""
 import hashlib
+from http.client import IncompleteRead
 import json
 import os
 import tempfile
@@ -104,6 +105,8 @@ class PageCache:
                 self.stats["archive"] += 1
                 return file.read_text(encoding="utf-8")
 
+            raise ValueError(f"missing archive page {relative}")
+
         path = self.directory / (hashlib.sha256(url.encode()).hexdigest() + ".json")
         old = None
         if path.is_file():
@@ -117,8 +120,6 @@ class PageCache:
             except (ValueError, KeyError, TypeError):
                 pass
         try:
-            if self.pages:
-                raise ValueError(f"missing archive page {relative}")
             content = self._request(url)
         except (ValueError, OSError) as exc:
             if old:
@@ -139,8 +140,11 @@ class PageCache:
             except urllib.error.HTTPError as exc:
                 if exc.code not in TEMPORARY or attempt == 2:
                     raise
-                time.sleep(retry_delay(exc, attempt))
-            except (urllib.error.URLError, TimeoutError) as exc:
+                delay = retry_delay(exc, attempt)
+                if delay > 120:
+                    raise OSError("retry deferred by server") from exc
+                time.sleep(delay)
+            except (OSError, IncompleteRead) as exc:
                 if attempt == 2:
-                    raise
+                    raise OSError("incomplete page after three attempts") from exc
                 time.sleep(retry_delay(exc, attempt))

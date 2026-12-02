@@ -1,4 +1,6 @@
 """Writes the AHGoldData addon: prices, farm spots and recipes as one Lua table."""
+import os
+import tempfile
 import statistics
 import time
 from collections import defaultdict
@@ -9,7 +11,7 @@ TOC = ("## Interface: 16001\n## Title: AHGold Data\n"
 
 
 def lua_str(text):
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r") + '"'
 
 
 def post_price(row):
@@ -32,6 +34,8 @@ def farm_rows(drops, by_id, faction, kph):
     vanilla = drops["items"]
     by_level = defaultdict(list)
     for m in drops["mobs"]:
+        if not (0 < m["lo"] <= m["hi"] <= 60) or m.get("classification", 0) != 0 or m.get("type", 0) in (None, 8):
+            continue
         if faction in m["fac"] or m["spawns"] < 6 or m["respawn"] <= 0:
             continue
         parts = [(i, n, n * unit_value(i, by_id, vanilla)) for i, n in m["loot"] + m["skin"]]
@@ -108,5 +112,12 @@ def write_addon(addons_dir, house, snapshot_ms, rows, drops, recipes, skills, fa
     target = addons_dir / "AHGoldData"
     target.mkdir(exist_ok=True)
     (target / "AHGoldData.toc").write_text(TOC)
-    (target / "Data.lua").write_text("\n".join(out), encoding="utf-8")
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target, delete=False) as f:
+        try:
+            f.write("\n".join(out))
+            f.close()
+            os.replace(f.name, target / "Data.lua")
+        finally:
+            if os.path.exists(f.name):
+                os.unlink(f.name)
     return target, sum(1 for r in rows if r["ask"]), len(farms), len(crafts)
