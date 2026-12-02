@@ -439,6 +439,42 @@ check("Trader chart shows recorded prices and supported horizons, then clears on
     end
 end)
 
+check("Buy and Sell reuse Auctionator prices; only the scan button starts its scanner", function()
+    local scans, registrations, update, price = 0, 0, nil, 355
+    Auctionator = {API={v1={
+        GetAuctionPriceByItemID=function(caller, id)
+            equal("AHGold", caller)
+            return id and price
+        end,
+        GetAuctionAgeByItemID=function() return 0 end,
+        RegisterForDBUpdate=function(_, callback) registrations, update = registrations + 1, callback end,
+    }}}
+    AuctionatorConfigFrame = {ScanButton={OnClick=function() scans = scans+1 end}}
+    C_Timer = {After=function(_, callback) callback() end}
+    local function cachedText()
+        for _, widget in ipairs(frames) do
+            if widget.text and widget.text:find("Auctionator cached:", 1, true) then return widget.text end
+        end
+        return ""
+    end
+    for _, tab in ipairs({"flip","sell"}) do
+        SlashCmdList.AHGOLD(tab)
+        equal(true, cachedText():find("355 each (today)", 1, true) ~= nil)
+    end
+    equal(0, scans)
+    equal(1, registrations)
+    for _, widget in ipairs(frames) do
+        if widget.text == "Auctionator Scan" then widget.scripts.OnClick(widget) end
+    end
+    equal(1, scans)
+    price = 375
+    update()
+    equal(true, cachedText():find("375 each", 1, true) ~= nil)
+    Auctionator = nil
+    SlashCmdList.AHGOLD("sell")
+    equal("", cachedText())
+end)
+
 if failures > 0 then
     print(failures .. " test(s) failed")
     os.exit(1)

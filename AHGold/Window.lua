@@ -59,6 +59,35 @@ local function button(text, width, onClick)
     return b
 end
 
+-- Auctionator exposes prices through API v1. Its own scan button selects the
+-- user's configured scanner and handles scan-in-progress and cooldown messages.
+local function auctionatorAPI()
+    return Auctionator and Auctionator.API and Auctionator.API.v1
+end
+
+local function auctionatorReference(id)
+    local api = auctionatorAPI()
+    if not id or not api or not api.GetAuctionPriceByItemID then return nil end
+    local price = api.GetAuctionPriceByItemID("AHGold", id)
+    if not price or price <= 0 then return "Auctionator: no cached price for this item." end
+    local age = api.GetAuctionAgeByItemID and api.GetAuctionAgeByItemID("AHGold", id)
+    local seen = age == 0 and "today" or (age and (age .. "d ago") or "age unknown")
+    return "Auctionator cached: " .. NS.Money(price) .. " each (" .. seen .. ")"
+end
+
+local scan = button("Auctionator Scan", 124, function()
+    local ah = AuctionHouseFrame
+    if not ah or not ah:IsShown() then return NS.Print("open the auction house to scan") end
+    if ah.BuyDialog and ah.BuyDialog:IsShown() then return NS.Print("finish or cancel the current purchase first") end
+    local config = ah.AuctionatorConfigFrame or AuctionatorConfigFrame
+    local native = config and config.ScanButton
+    if not native or not native.OnClick then return NS.Print("use Full Scan in the Auctionator tab on this version") end
+    if native.IsEnabled and not native:IsEnabled() then return NS.Print("Auctionator scan is currently unavailable") end
+    native:OnClick()
+end)
+scan:SetPoint("LEFT", title, "RIGHT", 18, 0)
+local subscribed = false
+
 local Refresh
 local selected = {}
 local flipMode = "Buy"
@@ -192,7 +221,12 @@ local function drawDetails(row)
     body:SetWidth(width)
     local text = ""
     if row then
-        text = (row.detailStatus or row.right or "") .. "\n\n" .. (row.tip or "")
+        text = row.detailStatus or row.right or ""
+        if view == "Flip" or view == "Backlog" or view == "Sell" then
+            local reference = auctionatorReference(row.itemID)
+            if reference then text = text .. "\n" .. reference end
+        end
+        text = text .. "\n\n" .. (row.tip or "")
     end
     body:SetText(text)
     content:SetHeight(math.max(1, height + body:GetStringHeight() + 8))
@@ -286,6 +320,18 @@ end
 
 Refresh = function()
     if not win:IsShown() then return end
+    local api = auctionatorAPI()
+    if not subscribed and api and api.RegisterForDBUpdate then
+        subscribed = true
+        api.RegisterForDBUpdate("AHGold", function()
+            -- Let all of Auctionator's database handlers finish this event first.
+            C_Timer.After(0, function()
+                if win:IsShown() and (view == "Flip" or view == "Backlog" or view == "Sell") then drawDetails(chosen) end
+            end)
+        end)
+    end
+    scan:SetShown(api ~= nil and (current == "Flip" or current == "Sell"))
+    scan:SetEnabled(AuctionHouseFrame and AuctionHouseFrame:IsShown() or false)
     local previous = view
     view = current == "Flip" and flipMode == "Backlog" and "Backlog" or current
     local text

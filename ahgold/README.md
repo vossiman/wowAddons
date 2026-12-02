@@ -8,6 +8,8 @@ Select a Flip row to preview its wallet plan, or click Search to size it at the 
 
 **Flip → Backlog** (or `/ahg backlog`) keeps purchase lots for the current character. Search an item from Flip Buy and confirm its purchase in the auction house. The ledger records the quantity and confirmed quote total; select a lot for its cost and resale target. After collecting the purchase from mail, click **List** to prepare a native Sell form capped to available and unlisted units. Check the draft before posting. Listed quantities count auctions submitted from that draft; they do not represent completed sales.
 
+When Auctionator is enabled, Flip Buy, Backlog and Sell show its cached item price and age in the detail pane. **Auctionator Scan** at the auction house runs Auctionator’s own scan button, honoring its configured scan mode and cooldown. Its cached price is a reference. Search and the native buy dialog still supply the live verdict and order total.
+
 The importer reads spell tooltips from the public Nether endpoint. For HTML it requests raw pages already indexed by Firecrawl using `FIRECRAWL_API_KEY` from the process environment. Firecrawl searches its previous seven days of indexed pages. The report lists missing pages. An alternative is to pass an archive supplied by the data publisher:
 
 ```sh
