@@ -258,7 +258,7 @@ def _teaching_item(get, item_id, zones, details, issues):
         return views.get("sold-by", [])
     vendors = _required_page(get, parse, issues, url, item_id, optional=True) or []
     related = [d for d in details if d.get("item_id") == item_id]
-    placeholder = next((d for d in related if not d.get("id") and d.get("source") in (5, None)), None)
+    placeholder = next((d for d in related if not d.get("id") and not d.get("sourcemore")), None)
     for vendor in vendors:
         if not _positive_id(vendor.get("id")) or not isinstance(vendor.get("name"), str) or not vendor["name"]:
             _issue(issues, "missing_detail_page", url, item_id, "sold-by row lacks vendor identity")
@@ -268,7 +268,9 @@ def _teaching_item(get, item_id, zones, details, issues):
             record = next((d for d in related if d.get("npc_id") == vendor["id"]
                            and d.get("zone_id") in (zone_id, None)), None)
             if record is None:
-                record = dict(placeholder or {"item_id": item_id, "item_name": related[0]["item_name"]})
+                record = {key: related[0].get(key) for key in
+                          ("item_id", "item_name", "reputation", "required_level", "bind")}
+                record.update(zone_id=None, zone=None, locality=None)
                 details.append(record)
                 related.append(record)
                 if placeholder and placeholder in details:
@@ -313,7 +315,9 @@ def _recipe_metadata(row, zones, get, issues):
     tooltip_url = TOOLTIP_URL.format(spell)
     html = _required_page(get, _tooltip, issues, tooltip_url, spell)
     cooldown, bind, level = _tooltip_metadata(html)
-    unknown_cooldown = cooldown is None and "<!--cooldownText-->" in html.partition("<!--ndstart-->")[0]
+    spell_html = html.partition("<!--ndstart-->")[0]
+    unknown_cooldown = cooldown is None and ("<!--cooldownText-->" in spell_html or
+        any("cooldown" in _plain(header).lower() for header in _TOOLTIP_HEADER.findall(spell_html)))
     if unknown_cooldown:
         _issue(issues, "unknown_cooldown", tooltip_url, spell, "could not read cooldown duration")
 

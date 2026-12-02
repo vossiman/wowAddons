@@ -15,7 +15,7 @@ _TOKEN = re.compile(
     r"""(?P<ignore>\s+|(?://|<!--)[^\r\n]*|/\*[\s\S]*?\*/)"""
     r"""|"(?:[^"\\\r\n]|\\[\s\S])*"|'(?:[^'\\\r\n]|\\[\s\S])*'"""
     r"""|`(?:[^`\\]|\\[\s\S])*\`"""
-    r"""|[A-Za-z_$][\w$]*|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|."""
+    r"""|=>|[A-Za-z_$][\w$]*|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|."""
 )
 _CLOSERS = {"[": "]", "{": "}", "(": ")"}
 
@@ -73,7 +73,7 @@ def _tokens(script):
     pos = 0
     while pos < len(script):
         match = _TOKEN.match(script, pos)
-        if match[0] == "/" and (not tokens or tokens[-1] in ("=", "(", ",", ":", "return", "=>", "[", "!")):
+        if match[0] == "/" and (not tokens or tokens[-1] in ("=", "(", ",", ":", "return", "=>", "[", "!", "?", "&", "|", ";", "{", "throw", "case")):
             match = _REGEXP.match(script, pos) or match
         if match.lastgroup != "ignore":
             tokens.append(match[0])
@@ -112,6 +112,10 @@ def _json(text, context):
         raise ValueError(f"{context}: invalid data literal ({error})") from error
 
 
+def normalize_js_string(token):
+    return re.sub(r"\\[\s\S]", lambda m: "'" if m[0] == "\\'" else m[0], token)
+
+
 def _literal(tokens, context):
     """Normalize JS literal syntax, then let the JSON decoder validate the data."""
     normalized = []
@@ -124,7 +128,7 @@ def _literal(tokens, context):
             )
             token = '"' + inner + '"'
         elif token.startswith('"'):
-            token = re.sub(r"\\[\s\S]", lambda m: "'" if m[0] == "\\'" else m[0], token)
+            token = normalize_js_string(token)
         elif after == ":" and _BARE_KEY.fullmatch(token):
             token = json.dumps(token)
         elif token == "," and after in ("}", "]"):
@@ -169,17 +173,13 @@ def _legacy_blocks(scripts):
             index += 4
             options = {}
             while index < len(tokens) and tokens[index] != "}":
+                end = _expression_end(tokens, index, {",", "}"}, "Listview option")
                 key = tokens[index]
-                if key[:1] in ('"', "'"):
-                    key = _literal([key], "Listview option key")
-                elif not _IDENTIFIER.fullmatch(key):
-                    raise ValueError("Listview: invalid option key")
-                context = f"Listview option {key}"
-                if tokens[index + 1:index + 2] != [":"]:
-                    raise ValueError(f"{context}: expected ':'")
-                start = index + 2
-                index = _expression_end(tokens, start, {",", "}"}, context)
-                options[key] = tokens[start:index]
+                if tokens[index + 1:index + 2] == [":"]:
+                    if key[:1] in ('"', "'"):
+                        key = _literal([key], "Listview option key")
+                    options[key] = tokens[index + 2:end]
+                index = end
                 if tokens[index:index + 1] == [","]:
                     index += 1
             if tokens[index:index + 2] == ["}", ","]:

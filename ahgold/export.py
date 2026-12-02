@@ -36,7 +36,7 @@ def farm_rows(drops, by_id, faction, kph):
     for m in drops["mobs"]:
         if not (0 < m["lo"] <= m["hi"] <= 60) or m.get("classification", 0) != 0 or m.get("type", 0) in (None, 8):
             continue
-        if faction in m["fac"] or m["spawns"] < 6 or m["respawn"] <= 0:
+        if faction in m["fac"] or faction in m.get("unknown_reaction", "") or m["spawns"] < 6 or m["respawn"] <= 0:
             continue
         parts = [(i, n, n * unit_value(i, by_id, vanilla)) for i, n in m["loot"] + m["skin"]]
         loot = sum(n * unit_value(i, by_id, vanilla) for i, n in m["loot"]) + m["coin"]

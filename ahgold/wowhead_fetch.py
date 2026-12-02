@@ -1,6 +1,6 @@
 """Resumable raw-page acquisition for the Forever importer."""
 import hashlib
-from http.client import IncompleteRead
+from http.client import HTTPException
 import json
 import os
 import tempfile
@@ -52,7 +52,7 @@ def retrieve(url):
                 raise ValueError(f"tooltip returned HTTP {response.status}")
             content = response.read().decode()
             tooltip = json.loads(content)
-            if not isinstance(tooltip, dict) or not tooltip.get("tooltip"):
+            if not isinstance(tooltip, dict) or not isinstance(tooltip.get("tooltip"), str) or not tooltip["tooltip"].strip():
                 raise ValueError("missing spell tooltip")
             return content
 
@@ -142,9 +142,9 @@ class PageCache:
                     raise
                 delay = retry_delay(exc, attempt)
                 if delay > 120:
-                    raise OSError("retry deferred by server") from exc
+                    raise OSError(f"HTTP {exc.code}: server requested {delay:g}s retry delay") from exc
                 time.sleep(delay)
-            except (OSError, IncompleteRead) as exc:
+            except (OSError, HTTPException) as exc:
                 if attempt == 2:
-                    raise OSError("incomplete page after three attempts") from exc
+                    raise OSError(f"page request failed after three attempts: {exc}") from exc
                 time.sleep(retry_delay(exc, attempt))

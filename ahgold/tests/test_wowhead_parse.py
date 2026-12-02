@@ -101,6 +101,12 @@ class ListviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unclosed script"):
             listviews("<script>new Listview({id: 'drops', data: [")
 
+    def test_minified_expressions_before_loot(self):
+        for expression in ("const f=s=>/'/g.test(s)", "a && /'/g.test(b)", "foo(); /'/g.test(b)"):
+            html = expression + ";new Listview({id:'comments', ...opts, data, method(){}});"
+            html += "new Listview({id:'drops',data:[{id:1}]});"
+            self.assertEqual(listviews(html, {"drops"}), {"drops": [{"id": 1}]})
+
     def test_only_requested_static_tabs_are_decoded(self):
         html = r"""const rx = /'/g; new Listview({id: currentTab, data: pages});
         new Listview({id: 'guides', data: loadGuides()});

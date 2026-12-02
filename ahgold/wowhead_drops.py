@@ -3,12 +3,12 @@
 import json
 import re
 from collections import defaultdict
-from html import unescape
+from html.parser import HTMLParser
 
 if __package__:
-    from .wowhead_parse import listviews, mapper_data
+    from .wowhead_parse import listviews, mapper_data, normalize_js_string
 else:
-    from wowhead_parse import listviews, mapper_data
+    from wowhead_parse import listviews, mapper_data, normalize_js_string
 
 
 BASE = "https://www.wowhead.com/forever"
@@ -22,7 +22,6 @@ PAGE_INFO = re.compile(
     r'\bg_pageInfo\s*=\s*\{\s*type\s*:\s*(\d+)\s*,\s*typeId\s*:\s*(\d+)\b'
     r'(?:\s*,\s*name\s*:\s*("(?:[^"\\]|\\.)*"))?'
 )
-INFOBOX = re.compile(r'<div\b[^>]*\bid=["\']infobox-contents-0["\'][^>]*>(.*?)</ul>', re.S)
 LEVEL = re.compile(r"\bLevel:\s*(\d+)(?:\s*[-–]\s*(\d+))?\b")
 RESPAWN = re.compile(
     r"\bRespawn(?: time| timer)?:\s*"
@@ -85,7 +84,7 @@ def _page(get, issues, entity, entity_id, blocks, *, mapper=False):
             if (int(info[1]), int(info[2])) != (expected_type, entity_id):
                 raise ValueError("response identifies a different entity")
             if info[3]:
-                name = json.loads(info[3])
+                name = json.loads(normalize_js_string(info[3]))
         elif not any(block in views for block in blocks):
             raise ValueError(f"missing {entity} data")
         for block in blocks:
@@ -144,9 +143,15 @@ def _discovered_npcs(sources, issues):
                              "invalid NPC ID in item source", block=block, row_id=npc_id)
                     continue
                 npc = discovered[npc_id]
-                for field in ("name", "minlevel", "maxlevel", "react", "classification", "type"):
+                for field in ("name", "minlevel", "maxlevel", "classification", "type"):
                     if row.get(field) is not None:
                         npc.setdefault(field, row[field])
+                react = row.get("react")
+                if isinstance(react, list) and len(react) == 2:
+                    known = npc.setdefault("react", [None, None])
+                    for i, value in enumerate(react):
+                        if known[i] is None or value == 1:
+                            known[i] = value
     return discovered
 
 
@@ -240,26 +245,53 @@ def _item_fields(row):
     return {field: value for field, value in fields.items() if value is not None}
 
 
+class InfoboxText(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.depth = 0
+        self.text = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "div" and (self.depth or dict(attrs).get("id") == "infobox-contents-0"):
+            self.depth += 1
+
+    def handle_endtag(self, tag):
+        if tag == "div" and self.depth:
+            self.depth -= 1
+
+    def handle_data(self, text):
+        if self.depth:
+            self.text.append(text)
+
+
 def _npc_records(mob, hints, zones, get, issues, wowhead_items):
     npc_id = mob["id"]
     url, html, views, name, maps = _page(
         get, issues, "npc", npc_id, ("drops", *SKIN_BLOCKS), mapper=True
     )
     mob["name"] = name or hints.get("name") or mob.get("name") or str(npc_id)
-    infobox = INFOBOX.search(html)
-    details = unescape(re.sub(r"<[^>]*>", " ", infobox[1])) if infobox else ""
+    infobox = InfoboxText()
+    infobox.feed(html)
+    details = " ".join(infobox.text)
     level = LEVEL.search(details)
     if level:
         mob["lo"], mob["hi"] = int(level[1]), int(level[2] or level[1])
     else:
         mob["lo"] = hints.get("minlevel", mob.get("lo", 0))
         mob["hi"] = hints.get("maxlevel", mob.get("hi", mob["lo"]))
+        if mob["lo"] > mob["hi"]:
+            if "maxlevel" in hints:
+                mob["lo"] = mob["hi"]
+            else:
+                mob["hi"] = mob["lo"]
     for field in ("classification", "type"):
         if hints.get(field) is not None:
             mob[field] = hints[field]
     react = hints.get("react")
     if isinstance(react, list) and len(react) == 2:
         previous = mob.get("fac", "")
+        if "unknown_reaction" in mob:
+            mob["unknown_reaction"] = "".join(f for f, v in zip("AH", react) if v is None)
         mob["fac"] = "".join(faction for faction, value in zip("AH", react)
                              if value == 1 or (value is None and faction in previous))
 
@@ -336,7 +368,7 @@ def build_drops(vanilla, sources, zones, market_rows, get, issues):
     for npc_id, hints in sorted(_discovered_npcs(sources, issues).items()):
         mob = mobs.get(npc_id)
         if mob is None:
-            mob = dict(id=npc_id, classification=None, type=None, fac="", zone="", spawns=0, respawn=0, coin=0,
+            mob = dict(id=npc_id, unknown_reaction="AH", classification=None, type=None, fac="", zone="", spawns=0, respawn=0, coin=0,
                        sources=dict.fromkeys(("loot", "skin", "spawns", "respawn", "coin", "items")))
         try:
             _npc_records(mob, hints, zones, get, issues, wowhead_items)

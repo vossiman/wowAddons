@@ -150,6 +150,17 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(skills["Recipe|500"]["cooldown_hours"], 0.5)
         self.assertIsNone(skills["Recipe|500"]["bind"])
 
+    def test_additional_vendor_without_location(self):
+        self.pages[f"{WOWHEAD}/spells/professions/tailoring"] = _list([
+            {"id": 18560, "name": "Mooncloth", "creates": [14342, 1, 1]}])
+        self.pages[TOOLTIP_URL.format(18560)] = _tooltip("<th>95 hours cooldown</th>")
+        self.pages[f"{WOWHEAD}/spell=18560"] = _fixture("recipes_mooncloth_spell.html")
+        self.pages[f"{WOWHEAD}/item=14526"] = "new Listview({id:'sold-by',data:[{id:999,name:'Extra',location:[-1]}]});"
+        skills, _, _ = build_recipes([], {618: "Winterspring"}, self.get, self.issues)
+        extra = next(v for v in skills["Mooncloth|14342"]["source_detail"] if v["id"] == 999)
+        self.assertIsNone(extra["zone_id"])
+        self.assertTrue(any(i.get("npc_id") == 999 and i["kind"] == "missing_vendor_locality" for i in self.issues))
+
     def test_explicit_reputation_and_price(self):
         page = f"{WOWHEAD}/spells/professions/alchemy"
         self.pages[page] = _list([{"id": 25146, "name": "Transmute: Elemental Fire", "creates": [7068, 3, 3]}])
