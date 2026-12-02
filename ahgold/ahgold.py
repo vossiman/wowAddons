@@ -215,16 +215,46 @@ def cmd_wowhead(args):
           f"See {data_dir() / 'wowhead_report.json'} for recipe joins and coverage.")
 
 
+def flip_forecast(series, snapshot_ms, current_ask):
+    """Use past same-hour entries near today's ask and their later observed price ratios."""
+    hour = 3600000
+    anchor = snapshot_ms // hour
+    prices = {t // hour: price for t, price in zip(series["t"], series["ask"])
+              if t < snapshot_ms and price and price > 0}
+    forecast, baselines = [], []
+    for horizon in (6, 24):
+        outcomes, recent_levels = [], []
+        for days_ago in range(1, 31):
+            start = anchor - days_ago * 24
+            past = prices.get(start)
+            later = prices.get(start + horizon)
+            if anchor - 7 * 24 <= start + horizon < anchor and later:
+                recent_levels.append(later)
+            if (start + horizon < anchor and past and later
+                    and current_ask * 0.8 <= past <= current_ask * 1.2):
+                outcomes.append(current_ask * later / past)
+        baseline = len(outcomes) < 5 and len(recent_levels) >= 5
+        baselines.append(int(baseline))
+        if baseline:
+            outcomes = recent_levels
+        if len(outcomes) >= 5:
+            quartiles = statistics.quantiles(outcomes, n=4, method="inclusive")
+            forecast.extend([len(outcomes), *(round(value) for value in quartiles)])
+        else:
+            forecast.extend([len(outcomes), 0, 0, 0])
+    return forecast + baselines
+
+
 def flip_shortlist(rows, snapshot_ms, history):
     """Compare liquid, discounted commodities with the preceding week's hourly asks."""
     candidates = []
     for row in rows:
         day = [price for price in row.get("s") or [] if price and price > 0]
-        if (row["commodity"] and row.get("ask") and (row.get("vol24") or 0) >= 100
-                and len(day) >= 18 and row["ask"] <= statistics.median(day) * 0.92):
+        if (row["commodity"] and (row.get("ask") or 0) > 0 and (row.get("vol24") or 0) >= 100
+                and len(day) >= 18 and statistics.median(day) >= 100 and row["ask"] <= statistics.median(day) * 0.92):
             candidates.append(row)
     flips, missed = [], 0
-    shortlist = sorted(candidates, key=lambda r: (-r["vol24"], r["id"]))[:50]
+    shortlist = sorted(candidates, key=lambda r: (-(r.get("value24") or r["vol24"] * r["ask"]), r["id"]))[:50]
     deadline = time.monotonic() + 90
     for index, row in enumerate(shortlist):
         if time.monotonic() >= deadline:
@@ -241,14 +271,16 @@ def flip_shortlist(rows, snapshot_ms, history):
             continue
         prices = sorted(ask for ask, _ in hours)
         typical = int(statistics.median(prices))
-        target = typical // 100 * 100  # AHGold lists commodities at whole silver.
+        recent = statistics.median(p for p in row["s"] if p and p > 0)
+        target = int(min(typical, recent)) // 100 * 100  # AHGold lists commodities at whole silver.
         ceiling = min(prices[len(prices) // 4], target * 95 // 110)
         support = sum(ask >= target and sold > 0 for ask, sold in hours)
         if row["ask"] > ceiling or support < len(hours) / 5:
             continue
         lower = min(ceiling, prices[len(prices) // 10])
         flips.append([row["id"], row["name"], row["ask"], lower, ceiling, target, typical,
-                      row["vol24"], support, len(hours)])
+                      row["vol24"], support, len(hours), row.get("depth5") or 0]
+                     + flip_forecast(series, snapshot_ms, row["ask"]))
     flips.sort(key=lambda f: (f[2] / f[6], -f[7], f[0]))
     return flips, missed
 

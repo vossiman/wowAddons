@@ -49,7 +49,7 @@ local function newFrame(frameType, name, parent)
         shown = true,
     }
     for _, method in ipairs({
-        "SetSize", "SetPoint", "SetFrameStrata", "SetBackdrop", "SetBackdropColor",
+        "SetSize", "SetHeight", "SetPoint", "SetFrameStrata", "SetBackdrop", "SetBackdropColor",
         "SetBackdropBorderColor", "SetMovable", "EnableMouse", "EnableMouseWheel",
         "RegisterForDrag", "SetClampedToScreen", "SetWidth", "SetJustifyH", "SetWordWrap",
         "SetJustifyV", "SetEnabled",
@@ -245,7 +245,7 @@ end)
 
 check("Flip opens a live search for the clicked row", function()
     unpack = unpack or table.unpack
-    NS.Data = function() return { flips = { { 4371, "Bronze Tube", 399, 350, 420, 500, 530, 900, 90, 168 } } } end
+    NS.Data = function() return { flips = { { 4371, "Bronze Tube", 399, 350, 420, 500, 530, 900, 90, 168, 9, 8, 320, 400, 490, 8, 390, 500, 600, 0, 0 } } } end
     AuctionHouseFrameDisplayMode = { Buy = "Buy" }
     local selection, search, starts = nil, nil, 0
     AuctionHouseFrame.SetDisplayMode = function(_, mode) selection = mode end
@@ -258,6 +258,8 @@ check("Flip opens a live search for the clicked row", function()
             break
         end
     end
+    GetMoney = function() return 10000 end
+    NS.Safe = function(v) return v end
     local _, pending = NS.Tabs.Flip()
     equal(true, pending:find("Checking live price", 1, true) ~= nil)
     local price
@@ -269,7 +271,10 @@ check("Flip opens a live search for the clicked row", function()
     equal(true, unavailable:find("No live price", 1, true) ~= nil)
     for _, quote in ipairs({ {421, "DON’T BUY"}, {420, "BUY"}, {355, "BUY"} }) do
         price = quote[1]
-        local rows, header = NS.Tabs.Flip()
+        local rows, header, plan = NS.Tabs.Flip()
+        local units = price <= 420 and 2 or 0
+        equal(true, plan:find("Spend " .. units * price, 1, true) ~= nil)
+        equal(true, plan:find("+24h:", 1, true) ~= nil)
         equal(true, rows[1].left:find(quote[2] .. "|r", 1, true) ~= nil)
         equal(true, header:find(rows[1].left, 1, true) ~= nil)
         equal(true, header:find("Live " .. price .. " / max 420", 1, true) ~= nil)

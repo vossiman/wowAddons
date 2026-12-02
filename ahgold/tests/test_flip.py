@@ -21,10 +21,23 @@ class FlipTests(unittest.TestCase):
         rows = [row, dict(row, id=1, ask=401), dict(row, id=2, commodity=False),
                 dict(row, id=3, vol24=99)]
         flips, misses = cli.flip_shortlist(rows, snapshot, lambda _: history)
-        self.assertEqual((flips, misses), ([[4371, "Bronze Tube", 390, 400, 400, 500, 500, 800, 123, 168]], 0))
+        self.assertEqual(([f[:10] for f in flips], misses), ([[4371, "Bronze Tube", 390, 400, 400, 500, 500, 800, 123, 168]], 0))
         history["series"]["t"] = [snapshot - 8 * cli.DAY_MS] * 168
         self.assertEqual(cli.flip_shortlist([row], snapshot, lambda _: history), ([], 0))
 
+
+    def test_forecast_uses_only_completed_horizons_and_shows_losses(self):
+        hour = 3600000
+        anchor = 800
+        prices = {anchor - d*24: 100 for d in range(1, 11)}
+        prices.update({anchor - d*24 + 6: 70 for d in range(1, 11)})
+        prices[anchor] = prices[anchor + 6] = 9000
+        series = {"t": [t*hour for t in prices], "ask": list(prices.values())}
+        self.assertEqual(cli.flip_forecast(series, anchor*hour, 100),
+                         [10, 70, 70, 70, 9, 100, 100, 100, 0, 0])
+        self.assertEqual(cli.flip_forecast(series, anchor*hour, 20),
+                         [7, 70, 70, 70, 7, 100, 100, 100, 1, 1])
+        self.assertEqual(cli.flip_forecast({"t": [], "ask": []}, anchor*hour, 100), [0]*10)
 
     def test_incomplete_history_is_skipped(self):
         row = dict(id=1, name="Test", ask=390, commodity=True, vol24=800, s=[500] * 24)

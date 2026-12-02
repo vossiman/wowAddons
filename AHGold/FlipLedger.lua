@@ -14,8 +14,8 @@ local function refresh()
     if NS.RefreshFlip then NS.RefreshFlip() end
 end
 
-function NS.SelectFlipPurchase(id, name, target)
-    selected = { id = id, name = name, target = target }
+function NS.SelectFlipPurchase(id, name, target, forecast, stamp)
+    selected = { id = id, name = name, target = target, forecast = forecast, forecastTime = stamp }
 end
 
 function NS.FlipLots()
@@ -39,7 +39,8 @@ end
 hook("StartCommoditiesPurchase", function(id, quantity)
     buying = nil
     if selected and selected.id == id then
-        buying = { id = id, name = selected.name, target = selected.target, quantity = quantity }
+        buying = { id = id, name = selected.name, target = selected.target, quantity = quantity,
+                   forecast = selected.forecast, forecastTime = selected.forecastTime }
     end
 end)
 NS.On("COMMODITY_PRICE_UPDATED", function(_, total)

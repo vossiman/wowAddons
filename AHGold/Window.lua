@@ -33,6 +33,11 @@ header:SetPoint("TOPLEFT", 12, -62)
 header:SetPoint("RIGHT", -12, 0)
 header:SetJustifyH("LEFT")
 
+local planText = win:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+planText:SetPoint("TOPLEFT", 12, -79)
+planText:SetWidth(WIDTH - 24)
+planText:SetJustifyH("LEFT")
+
 local function button(text, width, onClick)
     local b = CreateFrame("Button", nil, win, "UIPanelButtonTemplate")
     b:SetSize(width, 22)
@@ -112,8 +117,8 @@ for i = 1, ROWS do
         local row = self:GetParent().row
         if row and row.action then row.action() end
     end)
-    line:SetScript("OnMouseUp", function(self, mouse)
-        if mouse == "LeftButton" and current == "Flip" and flipMode == "Buy" and self.row and self.row.action then self.row.action() end
+    line:SetScript("OnMouseUp", function(self, mouse, upInside)
+        if upInside ~= false and mouse == "LeftButton" and current == "Flip" and flipMode == "Buy" and self.row and self.row.action then self.row.action() end
     end)
     line:SetScript("OnEnter", function(self)
         if not self.row or not self.row.tip then return end
@@ -127,9 +132,12 @@ end
 
 Refresh = function()
     if not win:IsShown() then return end
-    local text
+    local text, plan
     local view = current == "Flip" and flipMode == "Backlog" and "Backlog" or current
-    rows, text = NS.Tabs[view]()
+    rows, text, plan = NS.Tabs[view]()
+    planText:SetText(plan or "")
+    local extra = plan and 60 or 0
+    win:SetHeight(96 + ROWS * ROW_HEIGHT + extra)
     flipBuy:SetShown(current == "Flip")
     backlog:SetShown(current == "Flip")
     flipBuy:SetEnabled(flipMode ~= "Buy")
@@ -143,6 +151,7 @@ Refresh = function()
     if current == "Farm" then filter:SetText(AHGoldDB.zoneOnly and "This zone" or "All zones") end
     if current == "Craft" then filter:SetText(AHGoldDB.mineOnly and "Mine" or "All") end
     for i, line in ipairs(lines) do
+        line:SetPoint("TOPLEFT", 12, -78 - extra - (i - 1) * ROW_HEIGHT)
         local row = rows[i + offset]
         line.row = row
         line:SetShown(row ~= nil)
@@ -172,6 +181,7 @@ local function open(tab)
     Refresh()
 end
 
+NS.On("PLAYER_MONEY", function() NS.RefreshFlip() end)
 NS.On("BAG_UPDATE_DELAYED", function()
     if current == "Sell" or (current == "Flip" and flipMode == "Backlog") then Refresh() end
 end)
