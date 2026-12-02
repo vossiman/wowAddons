@@ -202,13 +202,12 @@ var g_mapperData = {
         self.assertEqual((mob["loot"], mob["skin"]), ([[10, 0.1]], []))
         self.assertEqual((mob["sources"]["loot"], mob["sources"]["skin"]), ("cmangos", "wowhead"))
 
-    def test_invalid_and_missing_pages_raise_and_report_context(self):
+    def test_invalid_and_missing_pages_skip_entity_and_report_context(self):
         market = [{"id": 7068, "commodity": True, "vol24": 20}]
         for html in ("", "<html>Challenge</html>", fixture("drops_item_3182.html")):
             with self.subTest(html=html[:40]):
                 issues = []
-                with self.assertRaisesRegex(ValueError, "item=7068"):
-                    build_sources(market, lambda _: html, issues)
+                self.assertEqual(build_sources(market, lambda _: html, issues), {})
                 self.assertEqual(issues[0]["entity_id"], 7068)
                 self.assertEqual(issues[0]["kind"], "invalid_page")
 
@@ -217,15 +216,13 @@ var g_mapperData = {
 
         issues = []
         source = {"7068": {"dropped-by": [{"id": 2760}]}}
-        with self.assertRaises(OSError):
-            build_drops({"mobs": [], "items": {}}, source, {}, [], missing, issues)
+        self.assertEqual(build_drops({"mobs": [], "items": {}}, source, {}, [], missing, issues)["mobs"], [])
         self.assertEqual(issues[0]["url"], f"{BASE}/npc=2760")
         self.assertEqual(issues[0]["kind"], "fetch_error")
 
         issues = []
         html = "<script>new Listview({id: 'drops', data: [{\"id\": 7068</script>"
-        with self.assertRaisesRegex(ValueError, "npc=2760"):
-            build_drops({"mobs": [], "items": {}}, source, {}, [], lambda _: html, issues)
+        self.assertEqual(build_drops({"mobs": [], "items": {}}, source, {}, [], lambda _: html, issues)["mobs"], [])
         self.assertEqual(issues[0]["kind"], "invalid_page")
 
     @unittest.skipUnless(FULL_FIXTURES, "set AHGOLD_WOWHEAD_SAMPLES to the saved full pages")

@@ -50,3 +50,14 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual((directory / "recipe_skill.json").read_bytes(), original)
                 report = json.loads((directory / "wowhead_report.json").read_text())
                 self.assertEqual(report["failure"]["phase"], "recipes")
+                self.assertEqual(report["completed"], ["item_sources", "drops"])
+                self.assertEqual(report["inputs"]["archive"], str(directory / "bad"))
+                self.assertEqual(len(report["inputs"]["recipe_sha256"]), 64)
+
+                (archive / "blacksmithing").unlink()
+                (archive.parents[1] / "npc=2760").write_text("<html>wrong page</html>")
+                published = (directory / "drops.json").read_bytes()
+                with self.assertRaisesRegex(ValueError, "incomplete page coverage"):
+                    wowhead.run(directory, source, recipes, directory / "bad")
+                self.assertEqual((directory / "drops.json").read_bytes(), published)
+                self.assertEqual(json.loads((directory / "drops.partial.json").read_text())["mobs"], [])

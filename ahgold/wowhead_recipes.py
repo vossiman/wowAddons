@@ -67,13 +67,16 @@ def _issue(issues, kind, url, entity_id, message, **details):
     })
 
 
-def _required_page(get, parse, issues, url, entity_id):
+def _required_page(get, parse, issues, url, entity_id, *, optional=False):
     try:
         page = get(url)
         if not isinstance(page, str) or not page.strip():
             raise ValueError("empty response")
         return parse(page)
     except (ValueError, OSError) as exc:
+        if optional:
+            _issue(issues, "missing_detail_page", url, entity_id, str(exc))
+            return None
         _issue(issues, "required_page", url, entity_id, str(exc))
         error = OSError if isinstance(exc, OSError) else ValueError
         raise error(f"{url} ({entity_id}): {exc}") from exc
@@ -253,7 +256,7 @@ def _teaching_item(get, item_id, zones, details, issues):
         if not identity and "sold-by" not in views:
             raise ValueError("missing teaching item data")
         return views.get("sold-by", [])
-    vendors = _required_page(get, parse, issues, url, item_id)
+    vendors = _required_page(get, parse, issues, url, item_id, optional=True) or []
     related = [d for d in details if d.get("item_id") == item_id]
     for vendor in vendors:
         for zone_id in vendor.get("location") or [None]:
@@ -276,7 +279,9 @@ def _teaching_item(get, item_id, zones, details, issues):
             if vendor.get("locality"):
                 record["locality"] = vendor["locality"]
     tip_url = f"https://nether.wowhead.com/forever/tooltip/item/{item_id}"
-    tooltip = _required_page(get, _tooltip, issues, tip_url, item_id)
+    tooltip = _required_page(get, _tooltip, issues, tip_url, item_id, optional=True)
+    if tooltip is None:
+        return
     # The next named item starts the embedded output item's tooltip.
     pattern = tooltip.partition("<!--pvpEquip-->")[0]
     named_items = pattern.split("<!--nstart-->", 2)
@@ -300,12 +305,13 @@ def _recipe_metadata(row, zones, get, issues):
     tooltip_url = TOOLTIP_URL.format(spell)
     html = _required_page(get, _tooltip, issues, tooltip_url, spell)
     cooldown, bind, level = _tooltip_metadata(html)
-    if cooldown is None and "<!--cooldownText-->" in html:
+    unknown_cooldown = cooldown is None and "<!--cooldownText-->" in html
+    if unknown_cooldown:
         _issue(issues, "unknown_cooldown", tooltip_url, spell, "could not read cooldown duration")
 
     detail_url = f"{WOWHEAD}/spell={spell}"
-    views, items = _required_page(get, lambda page: _detail_page(page, spell), issues, detail_url, spell)
-    details = _source_detail(views, items, zones)
+    detail = _required_page(get, lambda page: _detail_page(page, spell), issues, detail_url, spell, optional=True)
+    details = _source_detail(*detail, zones) if detail else []
     for item_id in sorted({detail["item_id"] for detail in details if detail.get("item_id")}):
         _teaching_item(get, item_id, zones, details, issues)
     if not details or not any(detail.get("id") for detail in details):
@@ -324,6 +330,7 @@ def _recipe_metadata(row, zones, get, issues):
         "source": row.get("source"),
         "spell": spell,
         "cooldown_hours": cooldown,
+        "cooldown_unknown": unknown_cooldown,
         "shared_cooldown_group": SHARED_COOLDOWNS.get(spell),
         "source_detail": details or None,
         "bind": bind or _one_known(details, "bind"),

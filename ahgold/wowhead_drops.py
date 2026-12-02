@@ -63,13 +63,17 @@ def _classic_era(row):
     return row.get("classicEra") in (True, 1, "1", "true")
 
 
+class PageUnavailable(ValueError):
+    """An individual entity could not be loaded or identified."""
+
+
 def _page(get, issues, entity, entity_id, blocks, *, mapper=False):
     url = f"{BASE}/{entity}={entity_id}"
     try:
         html = get(url)
     except (OSError, ValueError) as exc:
         _problem(issues, url, entity_id, "fetch_error", str(exc))
-        raise
+        raise PageUnavailable(f"{url}: {exc}") from exc
     try:
         if not isinstance(html, str) or not html.strip():
             raise ValueError("empty response")
@@ -96,7 +100,7 @@ def _page(get, issues, entity, entity_id, blocks, *, mapper=False):
         return url, html, views, name, maps
     except ValueError as exc:
         _problem(issues, url, entity_id, "invalid_page", str(exc))
-        raise ValueError(f"{url}: {exc}") from exc
+        raise PageUnavailable(f"{url}: {exc}") from exc
 
 
 def build_sources(market_rows, get, issues):
@@ -107,7 +111,10 @@ def build_sources(market_rows, get, issues):
     }
     sources = {}
     for item_id in sorted(eligible):
-        url, _, views, _, _ = _page(get, issues, "item", item_id, SOURCE_BLOCKS)
+        try:
+            url, _, views, _, _ = _page(get, issues, "item", item_id, SOURCE_BLOCKS)
+        except PageUnavailable:
+            continue  # _page recorded the page and reason.
         source = sources[str(item_id)] = {}
         for block in SOURCE_BLOCKS:
             if block not in views:
@@ -322,10 +329,15 @@ def build_drops(vanilla, sources, zones, market_rows, get, issues):
 
     wowhead_items = defaultdict(dict)
     for npc_id, hints in sorted(_discovered_npcs(sources, issues).items()):
-        if npc_id not in mobs:
-            mobs[npc_id] = dict(id=npc_id, fac="", zone="", spawns=0, respawn=0, coin=0,
-                                sources=dict.fromkeys(("loot", "skin", "spawns", "respawn", "coin", "items")))
-        _npc_records(mobs[npc_id], hints, zones, get, issues, wowhead_items)
+        mob = mobs.get(npc_id)
+        if mob is None:
+            mob = dict(id=npc_id, fac="", zone="", spawns=0, respawn=0, coin=0,
+                       sources=dict.fromkeys(("loot", "skin", "spawns", "respawn", "coin", "items")))
+        try:
+            _npc_records(mob, hints, zones, get, issues, wowhead_items)
+        except PageUnavailable:
+            continue  # A missing NPC page leaves the vanilla record available.
+        mobs[npc_id] = mob
 
     all_sources = set()
     items, item_sources = {}, {}

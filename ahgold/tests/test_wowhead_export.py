@@ -3,10 +3,16 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from export import recipe_rows
+from export import cooldown_hours, recipe_rows
 
 
 class ExportTests(unittest.TestCase):
+    def test_legacy_and_unreadable_cooldowns(self):
+        self.assertEqual(cooldown_hours({"spell": 18560}), 95)
+        self.assertEqual(cooldown_hours({"spell": 18560, "cooldown_hours": 22.5}), 22.5)
+        self.assertEqual(cooldown_hours({"spell": 18560, "cooldown_hours": None}), 0)
+        self.assertEqual(cooldown_hours({"spell": 18560, "cooldown_unknown": True}), -1)
+
     def test_all_professions_keep_skill_and_observed_cooldown(self):
         professions = ["Alchemy", "Blacksmithing", "Cooking", "Enchanting", "Engineering",
                        "First Aid", "Leatherworking", "Mining", "Tailoring"]

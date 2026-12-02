@@ -12,7 +12,7 @@ The implementation will run the whole ticket continuously: all nine professions,
 
 ## Approved decisions
 
-- Use Firecrawl `rawHtml` for live Wowhead access.
+- Read HTML from supplied page archives or Firecrawl’s existing raw HTML index. Retrieve public tooltip JSON directly from Nether.
 - Use a modular, standard-library Python implementation. Do not add an SDK, pytest, or a model-validation dependency.
 - Preserve existing JSON consumers by adding fields rather than renaming or reshaping existing fields.
 - Keep unknown facts unknown. In particular, do not claim that 23-hour elemental transmutes share a cooldown until evidence confirms it.
@@ -43,7 +43,7 @@ The implementation will run the whole ticket continuously: all nine professions,
 
 Own all HTTP and raw-cache behavior.
 
-- Call Firecrawl's `POST https://api.firecrawl.dev/v2/scrape` endpoint with `formats: ["rawHtml"]`.
+- Call Firecrawl's `POST https://api.firecrawl.dev/v2/scrape` endpoint with raw HTML format and cache-only lookup. The index lookup requests the prior seven days. The local raw-page cache lasts thirty days.
 - Read `FIRECRAWL_API_KEY` from the process environment. Never log or persist the key.
 - Support Wowhead HTML pages and tooltip JSON responses. Decode tooltip JSON if Firecrawl returns it directly or wraps it in a simple HTML body.
 - Use one rate limiter for every Wowhead request, with at least two seconds between request starts.
@@ -67,7 +67,7 @@ Contain pure parsers with no filesystem or network side effects.
 - Parse item source blocks, NPC `drops`, zone Listviews, and `g_mapperData` spawn coordinates.
 - Return structured parse issues for missing or malformed required data. Never substitute `_totalCount` for a row's own `outof`.
 
-### `ahgold/wowhead_build.py`
+### `ahgold/wowhead_recipes.py` and `ahgold/wowhead_drops.py`
 
 Own joins, calculations, confidence metadata, and vanilla fallback merging.
 
@@ -267,7 +267,7 @@ The implementation must verify generated Craft rows for all nine professions. Fi
 ## Failure handling
 
 - A malformed required page produces a specific parse issue with its URL and entity id.
-- A failed phase does not overwrite the previous valid output for that phase.
+- An incomplete entity phase saves recoverable results to `*.partial.json`. Published outputs survive and the command reports incomplete coverage with a nonzero exit. Required profession lists and spell tooltips still gate recipe publication.
 - A partially completed crawl remains resumable through its raw cache.
 - Any unresolved required URL or unmatched tk.gg recipe appears in `wowhead_report.json`.
 - Fetch or parse failures that make a required phase incomplete produce a nonzero exit.
@@ -300,7 +300,7 @@ Cover:
 
 ### Live verification
 
-Run the full crawler with the approved Firecrawl access and two-second or slower pacing. Validate row counts and the report before export. Then run:
+Run the full importer with a complete archive or indexed pages and two-second or slower request pacing. Validate row counts and the report before export. Then run:
 
 ```bash
 python3 ahgold/ahgold.py export

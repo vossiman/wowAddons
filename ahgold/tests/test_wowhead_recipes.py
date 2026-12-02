@@ -178,7 +178,7 @@ class RecipeTests(unittest.TestCase):
                 self.assertEqual(self.issues[-1]["entity_id"], "Mining")
                 self.assertEqual(self.issues[-1]["url"], url)
 
-    def test_missing_tooltip_and_malformed_detail_are_required_failures(self):
+    def test_required_tooltip_and_optional_detail_failures(self):
         self.pages[f"{WOWHEAD}/spells/professions/cooking"] = _list([
             {"id": 40, "name": "Recipe", "creates": [500, 1, 1]},
         ])
@@ -186,8 +186,9 @@ class RecipeTests(unittest.TestCase):
             build_recipes([], {}, self.get, self.issues)
         self.pages[TOOLTIP_URL.format(40)] = _tooltip("<table>25 sec cast</table>")
         self.pages[f"{WOWHEAD}/spell=40"] = _spell_page(40) + "new Listview({id:'taught-by-item',data:["
-        with self.assertRaisesRegex(ValueError, "spell=40"):
-            build_recipes([], {}, self.get, self.issues)
+        skills, _, _ = build_recipes([], {}, self.get, self.issues)
+        self.assertIsNone(skills["Recipe|500"]["source_detail"])
+        self.assertTrue(any(i["kind"] == "missing_detail_page" for i in self.issues))
         self.assertEqual(self.issues[-1]["entity_id"], 40)
 
     @unittest.skipUnless(os.environ.get("AHGOLD_WOWHEAD_SAMPLES"), "full local fixture directory was not selected")

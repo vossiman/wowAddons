@@ -32,7 +32,7 @@ def farm_rows(drops, by_id, faction, kph):
     vanilla = drops["items"]
     by_level = defaultdict(list)
     for m in drops["mobs"]:
-        if faction in m["fac"] or m["spawns"] < 6:
+        if faction in m["fac"] or m["spawns"] < 6 or m["respawn"] <= 0:
             continue
         parts = [(i, n, n * unit_value(i, by_id, vanilla)) for i, n in m["loot"] + m["skin"]]
         loot = sum(n * unit_value(i, by_id, vanilla) for i, n in m["loot"]) + m["coin"]
@@ -50,6 +50,15 @@ def farm_rows(drops, by_id, faction, kph):
     for level in sorted(by_level):
         rows += [row for _, row in sorted(by_level[level], key=lambda x: -x[0])]
     return rows
+
+
+def cooldown_hours(details):
+    if details.get("cooldown_unknown"):
+        return -1
+    if "cooldown_hours" in details:
+        return details["cooldown_hours"] or 0
+    # Pre-import skill files carry spell IDs but omit durations.
+    return {18560: 95, 17187: 47, 1317279: 47, 17563: 23}.get(details.get("spell"), -1)
 
 
 def recipe_rows(recipes, by_id, skills):
@@ -72,7 +81,7 @@ def recipe_rows(recipes, by_id, skills):
         details = skills.get(f"{rec['name']}|{rec['item']}") or {}
         rows.append([rec["name"], rec["prof"], rec["item"], round(cost), profit,
                      round((product["vol24"] or 0) / rec["qty"]), details.get("skill") or 0,
-                     (details["cooldown_hours"] or 0) if "cooldown_hours" in details else -1])
+                     cooldown_hours(details)])
     return rows
 
 

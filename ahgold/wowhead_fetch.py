@@ -58,7 +58,7 @@ def retrieve(url):
     key = os.environ.get("FIRECRAWL_API_KEY")
     if not key:
         raise ValueError("set FIRECRAWL_API_KEY for indexed pages or supply a --pages archive")
-    body = {"url": url, "formats": ["rawHtml"], "minAge": 1, "maxAge": 604800000}
+    body = {"url": url, "formats": ["rawHtml"], "minAge": 1, "maxAge": 7 * 86400 * 1000}
     req = urllib.request.Request("https://api.firecrawl.dev/v2/scrape", data=json.dumps(body).encode(),
                                  headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with opener.open(req, timeout=90) as response:
