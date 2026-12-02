@@ -15,7 +15,13 @@ local function refresh()
 end
 
 function NS.SelectFlipPurchase(id, name, target, forecast, stamp)
-    selected = { id = id, name = name, target = target, forecast = forecast, forecastTime = stamp }
+    local outlook
+    if forecast and forecast[19] then
+        outlook = {}
+        for i = 12, 21 do outlook[i] = forecast[i] end
+    end
+    selected = { id = id, name = name, target = target, ceiling = forecast and forecast[5],
+                 forecast = outlook, forecastTime = outlook and stamp }
 end
 
 function NS.FlipLots()
@@ -72,13 +78,13 @@ hook("StartCommoditiesPurchase", function(id, quantity)
     buying = nil
     if selected and selected.id == id and quantity and quantity > 0 then
         buying = { id = id, name = selected.name, target = selected.target, quantity = quantity,
-                   forecast = selected.forecast, forecastTime = selected.forecastTime }
+                   ceiling = selected.ceiling, forecast = selected.forecast, forecastTime = selected.forecastTime }
     end
 end)
 NS.On("COMMODITY_PRICE_UPDATED", function(_, total)
     if buying then
         buying.total = total and total > 0 and total or nil
-        local ceiling = buying.forecast and buying.forecast[5]
+        local ceiling = buying.ceiling
         if buying.total and ceiling then
             local verdict = buying.total <= ceiling * buying.quantity and "BUY" or "DON’T BUY"
             NS.Print(string.format("%s: %d x %s costs %s; maximum %s total.", verdict,

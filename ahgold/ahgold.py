@@ -218,17 +218,24 @@ def cmd_wowhead(args):
 def flip_forecast(series, snapshot_ms, current_ask):
     """Use past same-hour entries near today's ask and their later observed price ratios."""
     hour = 3600000
-    anchor = snapshot_ms // hour
-    prices = {t // hour: price for t, price in zip(series["t"], series["ask"])
-              if t < snapshot_ms and price and price > 0}
+    # Match the nearest observation to each hour relative to this snapshot.
+    prices, closest = {}, {}
+    for stamp, price in zip(series["t"], series["ask"]):
+        age = snapshot_ms - stamp
+        offset = (age + hour // 2) // hour
+        if age <= 0 or offset <= 0 or not price or price <= 0:
+            continue
+        distance = (abs(age - offset * hour), -stamp)
+        if offset not in closest or distance < closest[offset]:
+            closest[offset], prices[offset] = distance, price
     forecast = []
     for horizon in (6, 24):
         outcomes = []
         for days_ago in range(1, 31):
-            start = anchor - days_ago * 24
+            start = days_ago * 24
             past = prices.get(start)
-            later = prices.get(start + horizon)
-            if (start + horizon < anchor and past and later
+            later = prices.get(start - horizon)
+            if (start > horizon and past and later
                     and current_ask * 0.8 <= past <= current_ask * 1.2):
                 outcomes.append(current_ask * later / past)
         if len(outcomes) >= 5:

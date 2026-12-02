@@ -39,6 +39,17 @@ class FlipTests(unittest.TestCase):
                          [0]*8)
         self.assertEqual(cli.flip_forecast({"t": [], "ask": []}, anchor*hour, 100), [0]*8)
 
+    def test_hour_alignment_handles_jitter_and_duplicate_observations(self):
+        hour = 3600000
+        stamp = 800 * hour - 5000
+        points = []
+        for day in range(1, 11):
+            start = stamp - day * 24 * hour
+            points.extend([(start + 5000, 100), (start + 6*hour - 5000, 80),
+                           (start + 6*hour + 15000, 300)])
+        series = {"t": [t for t, _ in points], "ask": [p for _, p in points]}
+        self.assertEqual(cli.flip_forecast(series, stamp, 100), [10, 80, 80, 80, 9, 100, 100, 100])
+
     def test_incomplete_history_is_skipped(self):
         row = dict(id=1, name="Test", ask=390, commodity=True, vol24=800, s=[500] * 24)
         for error in (IncompleteRead(b""), EOFError("truncated gzip")):

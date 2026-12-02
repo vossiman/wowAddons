@@ -30,11 +30,11 @@ close:SetPoint("TOPRIGHT", 0, 0)
 
 local header = win:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 header:SetPoint("TOPLEFT", 12, -62)
-header:SetPoint("RIGHT", -12, 0)
+header:SetWidth(WIDTH - 24)
 header:SetJustifyH("LEFT")
 
 local planText = win:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-planText:SetPoint("TOPLEFT", 12, -79)
+planText:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
 planText:SetWidth(WIDTH - 24)
 planText:SetJustifyH("LEFT")
 
@@ -140,15 +140,16 @@ Refresh = function()
     local text, plan
     local view = current == "Flip" and flipMode == "Backlog" and "Backlog" or current
     rows, text, plan = NS.Tabs[view]()
+    header:SetText(text)
     planText:SetText(plan or "")
-    local extra = plan and math.ceil(planText:GetStringHeight()) + 6 or 0
+    local extra = math.max(0, math.ceil(header:GetStringHeight()) - 12)
+    if plan then extra = extra + math.ceil(planText:GetStringHeight()) + 6 end
     win:SetHeight(96 + ROWS * ROW_HEIGHT + extra)
     flipBuy:SetShown(current == "Flip")
     backlog:SetShown(current == "Flip")
     flipBuy:SetEnabled(flipMode ~= "Buy")
     backlog:SetEnabled(flipMode ~= "Backlog")
     offset = math.max(0, math.min(offset, #rows - ROWS))
-    header:SetText(text)
     for name, b in pairs(tabButtons) do b:SetEnabled(name ~= current) end
     postNext:SetShown(current == "Sell")
     filter:SetShown(current == "Craft" or current == "Farm")

@@ -197,7 +197,7 @@ local function forecastLine(f, first, horizon, quantity, spend)
     end
     local text = string.format("+%dh: %s each (%s – %s, %d similar days)", horizon,
         NS.Money(middle), NS.Money(low), NS.Money(high), n)
-    if quantity > 0 then
+    if quantity > 0 and spend then
         text = text .. "   Profit if sold: " .. NS.Money(math.floor(quantity * middle * NS.CUT) - spend)
     end
     return text
@@ -340,7 +340,7 @@ function NS.Tabs.Backlog()
         local remaining, ended = NS.FlipUnlisted(lot), NS.FlipEnded(lot)
         local paid = lot.total and NS.Money(lot.total / lot.quantity) or "unknown"
         local outlook = ""
-        if lot.forecast and lot.forecastTime and lot.total then
+        if lot.forecast and lot.forecast[19] and lot.forecastTime then
             outlook = "\nOriginal outlook from " .. date("%m/%d %H:%M", lot.forecastTime)
                 .. "\n" .. forecastLine(lot.forecast, 12, 6, lot.quantity, lot.total)
                 .. "\n" .. forecastLine(lot.forecast, 16, 24, lot.quantity, lot.total)
