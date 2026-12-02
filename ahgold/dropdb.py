@@ -5,7 +5,7 @@ pfQuest (spawn points with zone and respawn time). Both are vanilla 1.12 data, s
 mobs and rates that WoW Forever changed or added are missing or approximate.
 """
 import gzip
-import json
+from wowhead_fetch import atomic_json
 import re
 import statistics
 import urllib.request
@@ -114,10 +114,10 @@ def read_units(path):
 
 
 def read_zones(path):
-    return {int(i): name for i, name in re.findall(r'\[(\d+)\] = "([^"]*)"', path.read_text(encoding="utf-8"))}
+    return {int(i): name.replace("\\'", "'") for i, name in re.findall(r'\[(\d+)\] = "([^"]*)"', path.read_text(encoding="utf-8"))}
 
 
-def build(data_dir):
+def build(data_dir, *, publish=True):
     src = data_dir / "src"
     download(src)
     loot, creatures, items = read_sql(src / "classicdb.sql.gz")
@@ -136,10 +136,11 @@ def build(data_dir):
         if not drops and not skin:
             continue
         mobs.append(dict(id=entry, name=c["name"], lo=c["lo"], hi=c["hi"], coin=c["coin"], fac=unit["fac"],
-                         zone=zones.get(zone, str(zone)), spawns=spawns, respawn=respawn,
+                         zone=zones.get(zone, str(zone)), zone_id=zone, spawns=spawns, respawn=respawn,
                          loot=[[i, round(n, 5)] for i, n in drops.items() if n >= 0.0005],
                          skin=[[i, round(n, 5)] for i, n in skin.items() if n >= 0.0005]))
     used = {i for m in mobs for i, _ in m["loot"] + m["skin"]}
     out = dict(mobs=mobs, items={str(i): items[i] for i in used if i in items})
-    (data_dir / "drops.json").write_text(json.dumps(out, separators=(",", ":")))
+    if publish:
+        atomic_json(data_dir / "drops.json", out)
     return out

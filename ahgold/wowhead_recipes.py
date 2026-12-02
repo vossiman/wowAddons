@@ -242,6 +242,54 @@ def _source_detail(views, items, zones):
     return details
 
 
+def _teaching_item(get, item_id, zones, details, issues):
+    """Fill vendor and learning requirements from the pattern itself."""
+    url = f"{WOWHEAD}/item={item_id}"
+    def parse(page):
+        views = listviews(page)
+        identity = re.search(r"g_pageInfo\s*=\s*\{\s*type\s*:\s*3\s*,\s*typeId\s*:\s*(\d+)", page)
+        if identity and int(identity[1]) != item_id:
+            raise ValueError("unexpected teaching item")
+        if not identity and "sold-by" not in views:
+            raise ValueError("missing teaching item data")
+        return views.get("sold-by", [])
+    vendors = _required_page(get, parse, issues, url, item_id)
+    related = [d for d in details if d.get("item_id") == item_id]
+    for vendor in vendors:
+        for zone_id in vendor.get("location") or [None]:
+            record = next((d for d in related if d.get("npc_id") == vendor["id"]
+                           and d.get("zone_id") in (zone_id, None)), None)
+            if record is None:
+                record = {"item_id": item_id, "item_name": related[0]["item_name"]}
+                details.append(record)
+            record.update(source=5, npc_id=vendor["id"], vendor=vendor["name"],
+                          id=vendor["id"], name=vendor["name"], type=1)
+            if zone_id:
+                record.update(zone_id=zone_id, zone=zones.get(zone_id))
+            if vendor.get("cost") is not None:
+                record["cost"] = vendor["cost"]
+                cost = vendor["cost"]
+                if isinstance(cost, list) and cost and type(cost[0]) is int:
+                    record["price"] = cost[0]
+                elif type(cost) is int:
+                    record["price"] = cost
+            if vendor.get("locality"):
+                record["locality"] = vendor["locality"]
+    tip_url = f"https://nether.wowhead.com/forever/tooltip/item/{item_id}"
+    tooltip = _required_page(get, _tooltip, issues, tip_url, item_id)
+    # The next named item starts the embedded output item's tooltip.
+    pattern = tooltip.partition("<!--pvpEquip-->")[0]
+    named_items = pattern.split("<!--nstart-->", 2)
+    if len(named_items) == 3:
+        pattern = named_items[1]
+    pattern_text = _plain(pattern)
+    level = _REQUIRED_LEVEL.search(pattern_text)
+    for record in details:
+        if record.get("item_id") == item_id:
+            record["bind"] = _match(_BINDING, pattern_text) or record.get("bind")
+            record["required_level"] = int(level[1]) if level else record.get("required_level")
+
+
 def _one_known(details, field):
     values = {row[field] for row in details if row.get(field) is not None}
     return next(iter(values)) if len(values) == 1 else None
@@ -258,6 +306,8 @@ def _recipe_metadata(row, zones, get, issues):
     detail_url = f"{WOWHEAD}/spell={spell}"
     views, items = _required_page(get, lambda page: _detail_page(page, spell), issues, detail_url, spell)
     details = _source_detail(views, items, zones)
+    for item_id in sorted({detail["item_id"] for detail in details if detail.get("item_id")}):
+        _teaching_item(get, item_id, zones, details, issues)
     if not details or not any(detail.get("id") for detail in details):
         _issue(issues, "missing_source_detail", detail_url, spell, "no named recipe source was provided")
     for detail in details:

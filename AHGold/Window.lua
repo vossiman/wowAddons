@@ -137,6 +137,10 @@ Refresh = function()
     end
 end
 
+function NS.RefreshFarm()
+    if current == "Farm" then Refresh() end
+end
+
 win:SetScript("OnShow", function() Refresh() end)
 win:SetScript("OnMouseWheel", function(_, delta)
     offset = offset - delta * 3

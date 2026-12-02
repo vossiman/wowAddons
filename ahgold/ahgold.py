@@ -12,6 +12,8 @@ import urllib.request
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from wowhead_fetch import atomic_json
+
 API = "https://auctionhouse.tk.gg/api"
 CUT = 0.95
 TZ = ZoneInfo("Europe/Vienna")
@@ -31,15 +33,19 @@ def data_dir():
 def fetch(path, max_age_s):
     cache = data_dir() / "cache" / (path.strip("/").replace("/", "_").replace("?", "_") + ".json")
     if cache.exists() and time.time() - cache.stat().st_mtime < max_age_s:
-        return json.loads(cache.read_text())
+        try:
+            return json.loads(cache.read_text())
+        except (ValueError, UnicodeError):
+            pass
     req = urllib.request.Request(f"{API}/{path}", headers={"User-Agent": "ahgold/0.1", "Accept-Encoding": "gzip"})
     with urllib.request.urlopen(req, timeout=60) as resp:
         raw = resp.read()
         if resp.headers.get("Content-Encoding") == "gzip":
             raw = gzip.decompress(raw)
-    cache.write_bytes(raw)
+    parsed = json.loads(raw)
+    atomic_json(cache, parsed)
     time.sleep(0.5)
-    return json.loads(raw)
+    return parsed
 
 
 def market(house, max_age_s=1800):
@@ -197,11 +203,28 @@ def cmd_dropdb(args):
     print(f"{len(out['mobs'])} mobs and {len(out['items'])} items written to {data_dir() / 'drops.json'}")
 
 
+def cmd_wowhead(args):
+    import wowhead
+    try:
+        report = wowhead.run(data_dir(), lambda: market(args.house),
+                             lambda: fetch("recipes", 24 * 3600), args.pages)
+    except ValueError as exc:
+        raise SystemExit(f"Forever import stopped: {exc}. See {data_dir() / 'wowhead_report.json'}") from exc
+    print(f"Imported {report['items']} item sources and {report['mobs']} mobs. "
+          f"See {data_dir() / 'wowhead_report.json'} for recipe joins and coverage.")
+
+
 def cmd_export(args):
     import dropdb
     import export
     drops_path, skills_path = data_dir() / "drops.json", data_dir() / "recipe_skill.json"
     drops = json.loads(drops_path.read_text()) if drops_path.exists() else dropdb.build(data_dir())
+    zone_path = data_dir() / "src" / "pf_zones.lua"
+    if zone_path.exists() and any(not m.get("zone_id") for m in drops["mobs"]):
+        ids = {name: zone_id for zone_id, name in dropdb.read_zones(zone_path).items()}
+        for mob in drops["mobs"]:
+            if not mob.get("zone_id"):
+                mob["zone_id"] = ids.get(mob["zone"].replace("\\'", "'"), 0)
     skills = json.loads(skills_path.read_text()) if skills_path.exists() else {}
     house, rows = market(args.house, max_age_s=1800)
     faction = "H" if house["faction"] == "horde" else "A"
@@ -235,6 +258,9 @@ def main():
     p.add_argument("--top", type=int, default=25)
     p.set_defaults(fn=cmd_crafts)
     sub.add_parser("dropdb", help="rebuild the drop table from the open vanilla databases").set_defaults(fn=cmd_dropdb)
+    p = sub.add_parser("wowhead", help="import Forever recipe, item and NPC records")
+    p.add_argument("--pages", type=Path, help="read saved pages by hostname/path, without remote Wowhead access")
+    p.set_defaults(fn=cmd_wowhead)
     p = sub.add_parser("export", help="write prices, farm spots and recipes into the AHGoldData addon")
     p.add_argument("--addons", default=os.environ.get("AHGOLD_ADDONS", str(ADDONS)))
     p.add_argument("--kph", type=int, default=80, help="kills per hour used to rank farm spots")

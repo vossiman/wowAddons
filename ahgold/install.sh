@@ -6,7 +6,13 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 addons="${AHGOLD_ADDONS:-$HOME/Games/battlenet/drive_c/Program Files (x86)/World of Warcraft/_forever_/Interface/AddOns}"
 units="$HOME/.config/systemd/user"
 
-ln -sfn "$repo/AHGold" "$addons/AHGold"
+if [[ -e "$addons/AHGold" && ! -L "$addons/AHGold" ]]; then
+    echo "Move the existing $addons/AHGold aside before installing the link." >&2
+    exit 1
+fi
+ln -sfnT "$repo/AHGold" "$addons/AHGold"
+data="${AHGOLD_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/ahgold}"
+data="$(realpath -m "$data")"
 mkdir -p "$units"
 cat > "$units/ahgold.service" <<EOF
 [Unit]
@@ -15,6 +21,7 @@ Description=Refresh WoW Forever auction data for the AHGold addon
 [Service]
 Type=oneshot
 Environment="AHGOLD_ADDONS=$addons"
+Environment="AHGOLD_DATA=$data"
 ExecStart=/usr/bin/python3 "$repo/ahgold/ahgold.py" collect
 ExecStart=/usr/bin/python3 "$repo/ahgold/ahgold.py" export
 EOF

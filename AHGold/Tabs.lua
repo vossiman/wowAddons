@@ -22,7 +22,7 @@ local function postCommodity(entry, unitPrice)
     end
     local age = NS.DataAgeMinutes()
     if age and age > 90 then
-        return postFailed("price data is over 90 minutes old; run the export and /reload", true)
+        return postFailed("price data is over 90 minutes old; /reload for the latest export", true)
     end
     local location = ItemLocation:CreateFromBagAndSlot(entry.bag, entry.slot)
     if not C_Item.DoesItemExist(location) then
@@ -90,8 +90,8 @@ function NS.Tabs.Sell()
     end
     table.sort(rows, function(a, b) return a.sort > b.sort end)
     local age = NS.DataAgeMinutes()
-    local header = string.format("Bags are worth %s after the cut. Prices are %s min old.", NS.Money(total), age or "?")
-    if age and age > 90 then header = header .. " |cffff4040Run the export.|r" end
+    local header = string.format("Bags %s after cut. Prices %s min old.", NS.Money(total), age or "?")
+    if age and age > 90 then header = header .. " |cffff4040/reload for fresh prices.|r" end
     if not ahOpen() then header = header .. " Open the auction house to post." end
     return rows, header
 end
@@ -102,12 +102,14 @@ function NS.Tabs.Farm()
     local level, zone = UnitLevel("player"), GetRealZoneText()
     local kph, skinner = AHGoldDB.kph, NS.Skills()["Skinning"] ~= nil
     for _, f in ipairs(data.farms) do
-        if f[F.HI] <= level + 2 and f[F.LO] >= level - 7 and (not AHGoldDB.zoneOnly or f[F.ZONE] == zone) then
+        local area = f[F.AREA]
+        local zoneName = (area and area > 0 and C_Map and C_Map.GetAreaInfo and C_Map.GetAreaInfo(area)) or f[F.ZONE]
+        if f[F.HI] <= level + 2 and f[F.LO] >= level - 7 and (not AHGoldDB.zoneOnly or zoneName == zone) then
             local perKill = f[F.LOOT] + (skinner and f[F.SKIN] or 0)
             local rate = math.min(kph, f[F.CAP])
             rows[#rows + 1] = {
                 sort = perKill * rate,
-                left = string.format("%s |cff999999(%d-%d)|r %s", f[F.NAME], f[F.LO], f[F.HI], f[F.ZONE]),
+                left = string.format("%s |cff999999(%d-%d)|r %s", f[F.NAME], f[F.LO], f[F.HI], zoneName),
                 right = NS.Money(perKill * rate) .. "/h",
                 tip = string.format("%s per kill at %d kills per hour.\nDrops: %s%s", NS.Money(perKill), rate, f[F.TOP],
                     (not skinner and f[F.SKIN] > 0) and ("\nWith skinning: +" .. NS.Money(f[F.SKIN]) .. " per kill") or ""),
@@ -128,7 +130,8 @@ function NS.Tabs.Craft()
         if r[R.PROFIT] > 0 and r[R.SOLD] >= 20 and (mine or not AHGoldDB.mineOnly) then
             local need = r[R.SKILL] > 0 and tostring(r[R.SKILL]) or "?"
             if mine and r[R.SKILL] > mine then need = "|cffff4040" .. need .. "|r" end
-            local cooldown = r[R.COOLDOWN] > 0 and string.format("  |cff66ccffevery %dh|r", r[R.COOLDOWN]) or ""
+            local cooldown = r[R.COOLDOWN] > 0 and string.format("  |cff66ccffevery %.1fh|r", r[R.COOLDOWN]) or ""
+            if r[R.COOLDOWN] < 0 then cooldown = "  |cffaaaaaacooldown unknown|r" end
             rows[#rows + 1] = {
                 sort = r[R.PROFIT] * math.min(r[R.SOLD], 50),
                 left = string.format("%s |cff999999%s %s|r%s", r[R.NAME], r[R.PROF], need, cooldown),

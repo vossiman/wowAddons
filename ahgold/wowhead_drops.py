@@ -172,9 +172,9 @@ def _spawn_coords(maps, zones, issues, url, npc_id):
             coords_by_zone[zone_id] = coords
             labels[zone_id] = zones.get(zone_id) or ui_name or str(zone_id)
     if not coords_by_zone:
-        return {}, None, 0
+        return {}, None, None, 0
     primary = max(coords_by_zone, key=lambda zone_id: (len(coords_by_zone[zone_id]), -zone_id))
-    return {str(i): coords for i, coords in coords_by_zone.items()}, labels[primary], len(coords_by_zone[primary])
+    return {str(i): coords for i, coords in coords_by_zone.items()}, primary, labels[primary], len(coords_by_zone[primary])
 
 
 def _respawn_seconds(infobox):
@@ -252,9 +252,9 @@ def _npc_records(mob, hints, zones, get, issues, wowhead_items):
         mob["fac"] = "".join(faction for faction, value in zip("AH", react) if value == 1)
 
     sources = mob["sources"]
-    coords, primary_zone, count = _spawn_coords(maps, zones, issues, url, npc_id)
+    coords, area_id, primary_zone, count = _spawn_coords(maps, zones, issues, url, npc_id)
     if coords:
-        mob.update(spawn_coords=coords, zone=primary_zone, spawns=count)
+        mob.update(spawn_coords=coords, zone=primary_zone, zone_id=area_id, spawns=count)
         sources["spawns"] = "wowhead"
     respawn = _respawn_seconds(details)
     if respawn is not None:

@@ -42,6 +42,9 @@ class RecipeTests(unittest.TestCase):
             f"{WOWHEAD}/spells/professions/{slug}": _list([{"id": 100 + i, "name": profession, "rank": "Apprentice"}])
             for i, (profession, slug) in enumerate(PROFESSIONS.items())
         }
+        for item in (14526, 20761):
+            self.pages[f"{WOWHEAD}/item={item}"] = f"<script>g_pageInfo = {{type:3,typeId:{item}}};</script>"
+            self.pages[f"https://nether.wowhead.com/forever/tooltip/item/{item}"] = _tooltip("<b>Pattern</b>")
         self.requests = []
         self.issues = []
 
