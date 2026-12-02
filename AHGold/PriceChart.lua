@@ -1,5 +1,13 @@
 local _, NS = ...
 
+function NS.ValidForecast(f, first, flag)
+    if not f then return false end
+    local n, low, middle, high = f[first], f[first+1], f[first+2], f[first+3]
+    return type(n) == "number" and n >= 5 and f[flag] ~= 1 and type(low) == "number"
+        and type(middle) == "number" and type(high) == "number" and low > 0 and low <= middle
+        and middle <= high and high < math.huge
+end
+
 -- Hour zero is the export snapshot. Missing quotes leave gaps in the observed series.
 function NS.CreatePriceChart(parent)
     local chart = CreateFrame("Frame", nil, parent)
@@ -35,7 +43,7 @@ function NS.CreatePriceChart(parent)
         local predictions = {}
         for _, point in ipairs({{6, 12, 20}, {24, 16, 21}}) do
             local h, i, flag = unpack(point)
-            if forecast and (forecast[i] or 0) >= 5 and forecast[flag] ~= 1 and (forecast[i+2] or 0) > 0 then
+            if NS.ValidForecast(forecast, i, flag) then
                 predictions[#predictions+1] = { h, forecast[i+1], forecast[i+2], forecast[i+3] }
                 include(forecast[i+1])
                 include(forecast[i+3])

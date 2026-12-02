@@ -18,7 +18,7 @@ class ExportTests(unittest.TestCase):
         row = dict(id=1, ask=100, sell=0, vol24=200, commodity=True, s=[999, None, 0, -1] + [100]*21)
         with TemporaryDirectory() as output:
             target, *_ = write_addon(Path(output), "test", 0, [row], {"mobs": [], "items": {}},
-                                     {"recipes": [], "vendor": {}}, {}, "H", 80, flips=[[1]])
+                                     {"recipes": [], "vendor": {}}, {}, "H", 80, flips=[[1]], charts={1: [0]*3 + [100]*21})
             history = (target / "Data.lua").read_text().split("flipHistory = {")[1]
             self.assertIn("[1]={" + ",".join(["0"]*3 + ["100"]*21) + "}", history)
 

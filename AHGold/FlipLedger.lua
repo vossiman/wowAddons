@@ -21,7 +21,7 @@ function NS.SelectFlipPurchase(id, name, target, forecast, stamp)
         for i = 12, 21 do outlook[i] = forecast[i] end
     end
     local data = NS.Data()
-    selected = { history = data and data.flipHistory and data.flipHistory[id], id = id, name = name, target = target, ceiling = forecast and forecast[5],
+    selected = { history = data and data.flipHistoryVersion == 2 and data.flipHistory and data.flipHistory[id], id = id, name = name, target = target, ceiling = forecast and forecast[5],
                  forecast = outlook, forecastTime = outlook and stamp }
 end
 
@@ -44,7 +44,11 @@ function NS.FlipEnded(lot)
 end
 
 function NS.FlipQuote(id)
-    if buying and buying.id == id then return buying.total, buying.quantity end
+    if buying and buying.id == id then return buying.total, buying.quantity, buying.tierVerdict end
+end
+
+function NS.ClearFlipPurchase()
+    selected, buying = nil, nil
 end
 
 function NS.SetFlipSellLot(lot)
@@ -78,30 +82,53 @@ end
 hook("StartCommoditiesPurchase", function(id, quantity)
     buying = nil
     if selected and selected.id == id and quantity and quantity > 0 then
-        buying = { history = selected.history, id = id, name = selected.name, target = selected.target, quantity = quantity,
+        buying = { historyVersion = 2, history = selected.history, id = id, name = selected.name, target = selected.target, quantity = quantity,
                    ceiling = selected.ceiling, forecast = selected.forecast, forecastTime = selected.forecastTime }
     end
 end)
+-- A server quote gives an order total. Check the marginal tier against the per-unit ceiling too.
+local function quoteVerdict(order)
+    if order.total > order.ceiling * order.quantity then return "DON’T BUY" end
+    local ah = C_AuctionHouse
+    if not ah.GetNumCommoditySearchResults or not ah.GetCommoditySearchResultInfo then return "CHECK TIERS" end
+    local remaining, total, highest = order.quantity, 0, 0
+    for i = 1, ah.GetNumCommoditySearchResults(order.id) do
+        local tier = ah.GetCommoditySearchResultInfo(order.id, i)
+        if not tier or not tier.unitPrice or not tier.quantity then break end
+        local take = math.min(remaining, tier.quantity)
+        if take > 0 then
+            total, remaining = total + take * tier.unitPrice, remaining - take
+            highest = math.max(highest, tier.unitPrice)
+        end
+        if remaining == 0 then
+            if total ~= order.total then return "CHECK TIERS" end
+            return highest <= order.ceiling and "BUY" or "DON’T BUY"
+        end
+    end
+    return "CHECK TIERS"
+end
 NS.On("COMMODITY_PRICE_UPDATED", function(_, total)
     if buying then
         buying.total = total and total > 0 and total or nil
         local ceiling = buying.ceiling
         if buying.total and ceiling then
-            local verdict = buying.total <= ceiling * buying.quantity and "BUY" or "DON’T BUY"
+            local verdict = quoteVerdict(buying)
+            buying.tierVerdict = verdict
             NS.Print(string.format("%s: %d x %s costs %s; maximum %s total.", verdict,
                 buying.quantity, buying.name, NS.Money(buying.total), NS.Money(ceiling * buying.quantity)))
         end
         refresh()
     end
 end)
-hook("CancelCommoditiesPurchase", function() buying = nil end)
-NS.On("COMMODITY_PRICE_UNAVAILABLE", function() buying = nil end)
+hook("CancelCommoditiesPurchase", function() buying = nil; refresh() end)
+NS.On("COMMODITY_PRICE_UNAVAILABLE", function() buying = nil; refresh() end)
 hook("ConfirmCommoditiesPurchase", function(id, quantity)
     confirmed = nil
     if buying and buying.id == id and buying.quantity == quantity then confirmed = buying end
     buying = nil
+    refresh()
 end)
-NS.On("COMMODITY_PURCHASE_FAILED", function() buying, confirmed = nil, nil end)
+NS.On("COMMODITY_PURCHASE_FAILED", function() buying, confirmed = nil, nil; refresh() end)
 local function finishPurchase(id, quantity)
     if not confirmed or confirmed.id ~= id or confirmed.quantity ~= quantity then return end
     local book = lots()
@@ -148,7 +175,6 @@ local function recordListing(post, auctionID, itemID)
             end
         end
         if quantity > 0 then post.lot.listings[auctionID] = { quantity = quantity, price = post.price, created = time() } end
-        sellLot = nil
         refresh()
     end
 end
@@ -156,6 +182,7 @@ NS.On("AUCTION_HOUSE_AUCTION_CREATED", function(auctionID)
     local post = submission
     submission = nil
     if not post or not auctionID then return end
+    if sellLot == post.lot then sellLot = nil end
     local info = C_AuctionHouse.GetAuctionInfoByID and C_AuctionHouse.GetAuctionInfoByID(auctionID)
     if info and info.itemKey then
         recordListing(post, auctionID, info.itemKey.itemID)
@@ -193,7 +220,10 @@ NS.On("OWNED_AUCTIONS_UPDATED", function()
     for _, lot in ipairs(NS.FlipLots()) do
         for id, listing in pairs(lot.listings) do
             local auction = owned[id]
-            if auction and auction.quantity then
+            if auction and Enum.AuctionStatus and auction.status == Enum.AuctionStatus.Sold then
+                lot.sold = (lot.sold or 0) + listing.quantity
+                lot.listings[id] = nil
+            elseif auction and auction.quantity then
                 listing.ended = nil
                 local remaining = math.min(listing.quantity, auction.quantity)
                 lot.sold = (lot.sold or 0) + listing.quantity - remaining

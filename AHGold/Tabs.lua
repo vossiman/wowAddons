@@ -155,14 +155,15 @@ function NS.FlipBookUpdated(id)
 end
 
 function NS.FlipBrowseFailed()
-    browseFailed, browseReady = true, false
+    browseFailed, browseReady, bookReady = true, false, false
 end
 
 function NS.FlipBrowseUpdated()
-    browseReady, browseFailed = true, false
+    browseReady, browseFailed, bookReady = true, false, false
 end
 
 function NS.ClearFlipSearch()
+    NS.ClearFlipPurchase()
     searchedItem, searchedName, browseReady, bookReady, browseFailed = nil, nil, false, false, false
 end
 
@@ -192,7 +193,7 @@ local function forecastLine(f, first, horizon, quantity, spend)
     if f[horizon == 6 and 20 or 21] == 1 then
         return string.format("+%dh: no supported forecast for this entry price", horizon)
     end
-    if n < 5 or not middle then
+    if not NS.ValidForecast(f, first, horizon == 6 and 20 or 21) then
         return string.format("+%dh: insufficient history (%d comparable days)", horizon, n)
     end
     local text = string.format("+%dh: %s each (%s – %s, %d similar days)", horizon,
@@ -257,7 +258,7 @@ function NS.Tabs.Flip()
         local label = string.format("%s  |cffaaaaaa%d%% off (snapshot)|r", name, discount)
         local range = low == ceiling and ("Max " .. NS.Money(ceiling))
             or ("Buy " .. NS.Money(low) .. " – " .. NS.Money(ceiling))
-        local quote, orderQty = NS.FlipQuote(id)
+        local quote, orderQty, orderVerdict = NS.FlipQuote(id)
         local quotedAsk = quote and orderQty and orderQty > 0 and quote / orderQty
         local isLive = searchedItem == id and (quotedAsk or liveAsk) ~= nil
         local plan = flipPlan(f, isLive and (quotedAsk or liveAsk) or ask, isLive, isLive and available or nil, quote, orderQty)
@@ -265,6 +266,9 @@ function NS.Tabs.Flip()
             if quotedAsk or liveAsk then
                 local price = quotedAsk or liveAsk
                 local verdict = price <= ceiling and "|cff65db88BUY|r" or "|cffff6666DON’T BUY|r"
+                if quotedAsk and orderVerdict then
+                    verdict = (orderVerdict == "BUY" and "|cff65db88" or "|cffff9966") .. orderVerdict .. "|r"
+                end
                 label = verdict .. "  " .. name
                 range = (quotedAsk and "Quoted avg " or "Live ") .. NS.Money(price) .. " / max " .. NS.Money(ceiling)
                 liveHeader = label .. "   " .. range .. " each"
@@ -278,7 +282,7 @@ function NS.Tabs.Flip()
             end
         end
         rows[#rows + 1] = {
-            itemID = id, key = id, title = name, history = (data.flipHistory or {})[id], forecast = f,
+            itemID = id, key = id, title = name, history = data.flipHistoryVersion == 2 and (data.flipHistory or {})[id], forecast = f,
             detailStatus = searchedItem == id and liveHeader or range,
             left = label,
             right = range,
@@ -348,14 +352,15 @@ function NS.Tabs.Backlog()
                 .. "\n" .. forecastLine(lot.forecast, 16, 24, lot.quantity, lot.total)
         end
         local status = remaining == 0 and "Listed" or ("Target " .. NS.Money(lot.target))
+        if (lot.sold or 0) == lot.quantity then status = "Sold" end
         if ended > 0 then status = "Ended • check mail" end
         rows[#rows + 1] = {
-            key = lot, itemID = lot.id, title = lot.name, history = lot.history, forecast = lot.forecast,
+            key = lot, itemID = lot.id, title = lot.name, history = lot.historyVersion == 2 and lot.history, forecast = lot.forecast,
             left = string.format("%s x%d", lot.name, lot.quantity),
             right = "Paid " .. paid .. " ea  /  " .. status,
-            tip = string.format("%s\nBought: %s\n%d units for %s total (average %s each)\nListed via Backlog: %d / %d\nResale target: %s each",
-                lot.name, date("%Y-%m-%d %H:%M", lot.bought), lot.quantity,
-                lot.total and NS.Money(lot.total) or "unknown", paid, lot.quantity - remaining, lot.quantity, NS.Money(lot.target))
+            tip = string.format("Bought: %s\n%d units for %s total (average %s each)\nSold: %d   /   Listed or awaiting outcome: %d\nResale target: %s each",
+                date("%Y-%m-%d %H:%M", lot.bought), lot.quantity,
+                lot.total and NS.Money(lot.total) or "unknown", paid, lot.sold or 0, lot.quantity - remaining - (lot.sold or 0), NS.Money(lot.target))
                 .. (lot.total and ("\nProfit if all sell at target after AH cut, before deposits: "
                     .. NS.Money(math.floor(lot.quantity * lot.target * NS.CUT) - lot.total)) or "") .. outlook,
             actionText = ended > 0 and "Relist" or "List",

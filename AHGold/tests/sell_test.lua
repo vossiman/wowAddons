@@ -363,6 +363,46 @@ check("Backlog records a confirmed lot once at its quoted total and prepares a c
     equal(0, #NS.FlipLots())
 end)
 
+check("A sold auction is final and late identity cannot detach the next draft", function()
+    local a = {id=101, quantity=3, listings={}}
+    local b = {id=102, quantity=2, listings={}}
+    AHGoldDB.flipBooks = {[UnitGUID("player")]={a,b}}
+    Enum.AuctionStatus = {Sold=1}
+    C_AuctionHouse.HasFullOwnedAuctionResults = function() return true end
+    C_AuctionHouse.GetAuctionInfoByID = function() return nil end
+    NS.SetFlipSellLot(a)
+    hooks.PostCommodity({bag=0, slot=1}, 3, 3, 500)
+    events.AUCTION_HOUSE_AUCTION_CREATED(7001)
+    NS.SetFlipSellLot(b)
+    C_AuctionHouse.GetOwnedAuctions = function()
+        return {{auctionID=7001, itemKey={itemID=101}, status=1, quantity=3}}
+    end
+    events.OWNED_AUCTIONS_UPDATED()
+    equal(3, a.sold)
+    C_AuctionHouse.GetOwnedAuctions = function() return {} end
+    events.OWNED_AUCTIONS_UPDATED()
+    equal(0, NS.FlipEnded(a))
+    equal(0, NS.FlipUnlisted(a))
+    C_AuctionHouse.GetAuctionInfoByID = function() return {itemKey={itemID=102}} end
+    hooks.PostCommodity({bag=0, slot=2}, 3, 2, 500)
+    events.AUCTION_HOUSE_AUCTION_CREATED(7002)
+    equal(2, b.listings[7002].quantity)
+end)
+
+check("Mixed tiers above the unit ceiling never produce BUY", function()
+    NS.SelectFlipPurchase(101, "Test", 500, {[5]=420})
+    C_AuctionHouse.GetNumCommoditySearchResults = function() return 2 end
+    C_AuctionHouse.GetCommoditySearchResultInfo = function(_, i)
+        return i == 1 and {quantity=10, unitPrice=300} or {quantity=5, unitPrice=600}
+    end
+    hooks.StartCommoditiesPurchase(101, 15)
+    events.COMMODITY_PRICE_UPDATED(400, 6000)
+    local _, _, verdict = NS.FlipQuote(101)
+    equal("DON’T BUY", verdict)
+    NS.ClearFlipSearch()
+    equal(nil, NS.FlipQuote(101))
+end)
+
 check("Switching to a shorter list resets a clamped scrollbar", function()
     local function list(n, prefix)
         local result = {}

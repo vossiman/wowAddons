@@ -5,6 +5,7 @@ import datetime as dt
 import gzip
 import zlib
 from http.client import HTTPException
+import math
 import json
 import os
 import sqlite3
@@ -215,19 +216,22 @@ def cmd_wowhead(args):
           f"See {data_dir() / 'wowhead_report.json'} for recipe joins and coverage.")
 
 
-def flip_forecast(series, snapshot_ms, current_ask):
-    """Use past same-hour entries near today's ask and their later observed price ratios."""
+def hourly_prices(series, snapshot_ms):
     hour = 3600000
     # Match the nearest observation to each hour relative to this snapshot.
     prices, closest = {}, {}
     for stamp, price in zip(series["t"], series["ask"]):
         age = snapshot_ms - stamp
         offset = (age + hour // 2) // hour
-        if age <= 0 or offset <= 0 or not price or price <= 0:
+        if age <= 0 or offset <= 0 or type(price) not in (int, float) or not math.isfinite(price) or price <= 0:
             continue
         distance = (abs(age - offset * hour), -stamp)
         if offset not in closest or distance < closest[offset]:
             closest[offset], prices[offset] = distance, price
+    return prices
+
+
+def forecast_from_hours(prices, current_ask):
     forecast = []
     for horizon in (6, 24):
         outcomes = []
@@ -246,7 +250,11 @@ def flip_forecast(series, snapshot_ms, current_ask):
     return forecast
 
 
-def flip_shortlist(rows, snapshot_ms, history):
+def flip_forecast(series, snapshot_ms, current_ask):
+    return forecast_from_hours(hourly_prices(series, snapshot_ms), current_ask)
+
+
+def flip_shortlist(rows, snapshot_ms, history, *, charts=None):
     """Compare liquid, discounted commodities with the preceding week's hourly asks."""
     candidates = []
     for row in rows:
@@ -279,9 +287,12 @@ def flip_shortlist(rows, snapshot_ms, history):
         if row["ask"] > ceiling or support < len(hours) / 5:
             continue
         lower = min(ceiling, prices[len(prices) // 10])
+        aligned = hourly_prices(series, snapshot_ms)
+        if charts is not None:
+            charts[row["id"]] = [aligned.get(i, 0) for i in range(23, 0, -1)] + [row["ask"]]
         flips.append([row["id"], row["name"], row["ask"], lower, ceiling, target, typical,
                       row["vol24"], support, len(hours), row.get("depth5") or 0]
-                     + flip_forecast(series, snapshot_ms, row["ask"]))
+                     + forecast_from_hours(aligned, row["ask"]))
     flips.sort(key=lambda f: (f[2] / f[6], -f[7], f[0]))
     return flips, missed
 
@@ -300,11 +311,12 @@ def cmd_export(args):
     skills = json.loads(skills_path.read_text()) if skills_path.exists() else {}
     house, rows = market(args.house, max_age_s=1800)
     faction = "H" if house["faction"] == "horde" else "A"
+    charts = {}
     flips, missed = flip_shortlist(rows, house["snapshot"],
-                                   lambda item: fetch(f"m/{args.house}/item/{item}?hours=720", 6 * 3600, timeout=8))
+                                   lambda item: fetch(f"m/{args.house}/item/{item}?hours=720", 6 * 3600, timeout=8), charts=charts)
     target, prices, farms, crafts = export.write_addon(
         Path(args.addons), args.house, house["snapshot"], rows, drops, fetch("recipes", 24 * 3600), skills,
-        faction, args.kph, flips=flips, flip_misses=missed)
+        faction, args.kph, flips=flips, flip_misses=missed, charts=charts)
     print(f"{prices} prices, {farms} farm spots, {crafts} recipes and {len(flips)} flips written to {target}")
 
 

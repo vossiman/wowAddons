@@ -34,7 +34,7 @@ grip:SetSize(22, 22)
 grip:SetPoint("BOTTOMRIGHT", -2, 2)
 grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
 grip:SetScript("OnMouseDown", function(_, mouse) if mouse == "LeftButton" then win:StartSizing("BOTTOMRIGHT") end end)
-grip:SetScript("OnMouseUp", saveGeometry)
+grip:SetScript("OnMouseUp", function(_, mouse) if mouse == "LeftButton" then saveGeometry() end end)
 win:SetClampedToScreen(true)
 win:Hide()
 table.insert(UISpecialFrames, "AHGoldWindow")
@@ -168,6 +168,7 @@ local function drawDetails(row)
     chosen = row
     local key = row and (row.key or row.left)
     if key ~= detailKey then scroll:SetVerticalScroll(0); detailKey = key end
+    heading:SetPoint("RIGHT", row and row.action and action or panel, row and row.action and "LEFT" or "RIGHT", -8, 0)
     heading:SetText(row and (row.title or row.left) or "")
     action:SetShown(row ~= nil and row.action ~= nil)
     action:SetText(row and row.actionText or "")
@@ -180,7 +181,7 @@ local function drawDetails(row)
     legend:SetShown(hasGraph and true or false)
     if hasGraph then
         local f = row.forecast or {}
-        local prediction = ((f[12] or 0) >= 5 and f[20] ~= 1) or ((f[16] or 0) >= 5 and f[21] ~= 1)
+        local prediction = NS.ValidForecast(f, 12, 20) or NS.ValidForecast(f, 16, 21)
         legend:SetText("|cff40d4d8Hourly ask|r" .. (prediction and "     |cffffc952Forecast median and middle 50%|r" or "     Forecast unavailable"))
         chart:SetSize(width, math.min(175, math.max(110, math.floor(win:GetHeight()*0.26))))
         chart:Draw(history, f)
@@ -242,38 +243,37 @@ renderList = function()
         if row then
             line.left:SetText(row.left)
             line.right:SetText(row.right)
-            local icon = row.itemID and C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(row.itemID)
+            local getIcon = C_Item and C_Item.GetItemIconByID or GetItemIcon
+            local icon = row.itemID and getIcon and getIcon(row.itemID)
             line.icon:SetTexture(icon or (row.itemID and 134400 or "Interface\\Icons\\Ability_Hunter_BeastCall"))
             if row == chosen then line.fill:SetColorTexture(0.32, 0.25, 0.12, 0.95)
             else line.fill:SetColorTexture(0.12, 0.14, 0.15, i%2 == 0 and 0.7 or 0.4) end
         end
     end
 end
+local syncingSlider
 slider:SetScript("OnValueChanged", function(_, value)
+    if syncingSlider then return end
     offset = math.max(0, math.min(maxOffset, math.floor(value+0.5)))
     renderList()
 end)
 win:SetScript("OnMouseWheel", function(_, delta) slider:SetValue(offset-delta*3) end)
 
-Refresh = function()
-    if not win:IsShown() then return end
-    local previous = view
-    view = current == "Flip" and flipMode == "Backlog" and "Backlog" or current
-    local text
-    rows, text = NS.Tabs[view]()
+local function reflow()
+    if not view or not win:IsShown() then return end
     local w, h = win:GetWidth(), win:GetHeight()
     header:SetWidth(w-24)
-    header:SetText(text)
     local top = math.max(84, 66 + header:GetStringHeight())
     list:SetPoint("TOPLEFT", 12, -top)
     list:SetSize(math.floor(w*0.36), math.max(ROW_HEIGHT, h-top-22))
     visible = math.max(1, math.floor(list:GetHeight()/ROW_HEIGHT))
     maxOffset = math.max(0, #rows-visible)
-    if previous ~= view then detailKey = nil end
     local requestedOffset = math.max(0, math.min(offset, maxOffset))
+    syncingSlider = true
     slider:SetMinMaxValues(0, math.max(1, maxOffset))
     offset = requestedOffset
     slider:SetValue(requestedOffset)
+    syncingSlider = false
     slider:SetShown(maxOffset > 0)
     local pick = rows[1]
     for _, row in ipairs(rows) do
@@ -282,6 +282,17 @@ Refresh = function()
     selected[view] = pick and (pick.key or pick.left)
     drawDetails(pick)
     renderList()
+end
+
+Refresh = function()
+    if not win:IsShown() then return end
+    local previous = view
+    view = current == "Flip" and flipMode == "Backlog" and "Backlog" or current
+    local text
+    rows, text = NS.Tabs[view]()
+    if previous ~= view then detailKey = nil end
+    header:SetText(text)
+    reflow()
     flipBuy:SetShown(current == "Flip")
     backlog:SetShown(current == "Flip")
     flipBuy:SetEnabled(flipMode ~= "Buy")
@@ -295,14 +306,20 @@ Refresh = function()
 end
 
 function NS.RefreshFarm() if current == "Farm" then Refresh() end end
-win:SetScript("OnSizeChanged", function() if Refresh then Refresh() end end)
+win:SetScript("OnSizeChanged", reflow)
+local function updateBounds()
+    local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
+    win:SetResizeBounds(math.min(640, sw), math.min(370, sh), sw, sh)
+end
+NS.On("DISPLAY_SIZE_CHANGED", updateBounds)
+NS.On("UI_SCALE_CHANGED", updateBounds)
 local restored = false
 win:SetScript("OnShow", function()
     if not restored then
         restored = true
         local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
         local minW, minH = math.min(640, sw), math.min(370, sh)
-        win:SetResizeBounds(minW, minH, sw, sh)
+        updateBounds()
         local geometry = AHGoldDB and AHGoldDB.window or {}
         win:SetSize(math.max(minW, math.min(sw, geometry.width or WIDTH)), math.max(minH, math.min(sh, geometry.height or HEIGHT)))
         if geometry.x and geometry.y then
@@ -314,8 +331,7 @@ win:SetScript("OnShow", function()
 end)
 local function open(tab)
     current, offset = tab or current, 0
-    win:Show()
-    Refresh()
+    if win:IsShown() then Refresh() else win:Show() end
 end
 
 NS.On("PLAYER_MONEY", function() NS.RefreshFlip() end)

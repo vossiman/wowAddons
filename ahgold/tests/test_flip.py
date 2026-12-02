@@ -20,8 +20,15 @@ class FlipTests(unittest.TestCase):
         row = dict(id=4371, name="Bronze Tube", ask=390, commodity=True, vol24=800, s=[500] * 24)
         rows = [row, dict(row, id=1, ask=401), dict(row, id=2, commodity=False),
                 dict(row, id=3, vol24=99)]
-        flips, misses = cli.flip_shortlist(rows, snapshot, lambda _: history)
+        charts = {}
+        flips, misses = cli.flip_shortlist(rows, snapshot, lambda _: history, charts=charts)
+        self.assertEqual(charts[4371], [400]*23 + [390])
         self.assertEqual(([f[:10] for f in flips], misses), ([[4371, "Bronze Tube", 390, 400, 400, 500, 500, 800, 123, 168]], 0))
+        # A hole in the timestamped history stays at that hour; a future price cannot fill it.
+        history["series"]["t"][4] = snapshot + 3600000
+        cli.flip_shortlist(rows, snapshot, lambda _: history, charts=charts)
+        self.assertEqual(charts[4371][-6], 0)
+        self.assertEqual(charts[4371][-1], 390)
         history["series"]["t"] = [snapshot - 8 * cli.DAY_MS] * 168
         self.assertEqual(cli.flip_shortlist([row], snapshot, lambda _: history), ([], 0))
 
