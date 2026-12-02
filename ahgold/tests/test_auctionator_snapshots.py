@@ -1,0 +1,35 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from ahgold.auctionator_snapshots import capture
+
+
+class SnapshotTests(unittest.TestCase):
+    def test_change_deduplication_realms_and_truncated_save(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            addons = root / "Interface/AddOns"
+            saved = root / "WTF/Account/Test/SavedVariables/Auctionator.lua"
+            saved.parent.mkdir(parents=True)
+            def save(price, setting=1):
+                # CBOR map: item key "1" -> {m: price, h: {"1": 1}}.
+                chunk = b'\xa1A1\xa2Am' + bytes([price]) + b'Ah\xa1A1\x01'
+                saved.write_bytes(b'AUCTIONATOR_PRICE_DATABASE = {\n["__dbversion"] = 8,\n["Realm"] = {\n"' +
+                                  chunk + b'",\n["serialized"] = true,\n},\n}\nOTHER = '+str(setting).encode())
+            save(14)
+            self.assertEqual(capture(root, addons), 1)
+            self.assertEqual(capture(root, addons), 0)
+            save(14, 22)
+            self.assertEqual(capture(root, addons), 0)
+            save(15)
+            self.assertEqual(capture(root, addons), 1)
+            saved.write_bytes(saved.read_bytes().split(b'["serialized"]')[0])
+            with self.assertRaises(ValueError):
+                capture(root, addons)
+            save(14)
+            self.assertEqual(capture(root, addons), 1)
+            with sqlite3.connect(root / "ah.sqlite") as db:
+                rows = db.execute("SELECT item_key,copper,seen_day FROM auctionator_price ORDER BY slice_id").fetchall()
+                self.assertEqual(rows, [("1", 14, 1), ("1", 15, 1), ("1", 14, 1)])

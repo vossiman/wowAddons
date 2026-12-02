@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Links the AHGold addon into the game and installs an hourly user timer that refreshes its data.
-# Remove with: systemctl --user disable --now ahgold.timer
+# Remove with: systemctl --user disable --now ahgold.timer ahgold-auctionator.timer
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 addons="${AHGOLD_ADDONS:-$HOME/Games/battlenet/drive_c/Program Files (x86)/World of Warcraft/_forever_/Interface/AddOns}"
@@ -36,7 +36,29 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOF
+cat > "$units/ahgold-auctionator.service" <<EOF
+[Unit]
+Description=Archive changed Auctionator price caches
+
+[Service]
+Type=oneshot
+Environment="AHGOLD_ADDONS=$addons"
+Environment="AHGOLD_DATA=$data"
+ExecStart=/usr/bin/python3 "$repo/ahgold/ahgold.py" auctionator-snapshot
+EOF
+cat > "$units/ahgold-auctionator.timer" <<EOF
+[Unit]
+Description=Check for newly saved Auctionator prices
+
+[Timer]
+OnStartupSec=10s
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF
 systemctl --user daemon-reload
-systemctl --user enable --now ahgold.timer
+systemctl --user enable --now ahgold.timer ahgold-auctionator.timer
 python3 "$repo/ahgold/ahgold.py" export
 echo "AHGold linked from $repo/AHGold, timer runs at minute 32 of every hour."

@@ -258,7 +258,8 @@ function NS.Tabs.Flip()
         local label = string.format("%s  |cffaaaaaa%d%% off (snapshot)|r", name, discount)
         local range = low == ceiling and ("Max " .. NS.Money(ceiling))
             or ("Buy " .. NS.Money(low) .. " – " .. NS.Money(ceiling))
-        local quote, orderQty, orderVerdict = NS.FlipQuote(id)
+        local quote, orderQty, orderVerdict
+        if searchedItem == id and not browseFailed then quote, orderQty, orderVerdict = NS.FlipQuote(id) end
         local quotedAsk = quote and orderQty and orderQty > 0 and quote / orderQty
         local isLive = searchedItem == id and (quotedAsk or liveAsk) ~= nil
         local plan = flipPlan(f, isLive and (quotedAsk or liveAsk) or ask, isLive, isLive and available or nil, quote, orderQty)

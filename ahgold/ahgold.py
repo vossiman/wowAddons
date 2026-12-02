@@ -205,6 +205,12 @@ def cmd_dropdb(args):
     print(f"{len(out['mobs'])} mobs and {len(out['items'])} items written to {data_dir() / 'drops.json'}")
 
 
+def cmd_auctionator_snapshot(args):
+    from auctionator_snapshots import capture
+    count = capture(data_dir(), Path(args.addons))
+    print(f"{count} new Auctionator price slices")
+
+
 def cmd_wowhead(args):
     import wowhead
     try:
@@ -344,6 +350,9 @@ def main():
     p.add_argument("--top", type=int, default=25)
     p.set_defaults(fn=cmd_crafts)
     sub.add_parser("dropdb", help="rebuild the drop table from the open vanilla databases").set_defaults(fn=cmd_dropdb)
+    p = sub.add_parser("auctionator-snapshot", help="archive changed on-disk Auctionator prices in SQLite")
+    p.add_argument("--addons", default=os.environ.get("AHGOLD_ADDONS", str(ADDONS)))
+    p.set_defaults(fn=cmd_auctionator_snapshot)
     p = sub.add_parser("wowhead", help="import Forever recipe, item and NPC records")
     p.add_argument("--pages", type=Path, help="read saved pages by hostname/path, without remote Wowhead access")
     p.set_defaults(fn=cmd_wowhead)

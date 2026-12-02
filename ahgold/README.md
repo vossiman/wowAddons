@@ -10,6 +10,8 @@ Select a Flip row to preview its wallet plan, or click Search to size it at the 
 
 When Auctionator is enabled, Flip Buy, Backlog and Sell show its cached item price and age in the detail pane. **Auctionator Scan** at the auction house runs Auctionator’s own scan button, honoring its configured scan mode and cooldown. Its cached price is a reference. Search and the native buy dialog still supply the live verdict and order total.
 
+The separate `ahgold-auctionator.timer` checks the account SavedVariables files every minute. WoW flushes them on logout or `/reload`. After a changed save, the watcher archives each changed realm’s item keys, copper prices and last-seen Auctionator day in `ah.sqlite` (`auctionator_slice` and `auctionator_price`). The slice timestamp is the file save time. An unchanged price cache is skipped, including rewrites that only reorder the data. To check immediately, run `python3 ahgold/ahgold.py auctionator-snapshot`.
+
 The importer reads spell tooltips from the public Nether endpoint. For HTML it requests raw pages already indexed by Firecrawl using `FIRECRAWL_API_KEY` from the process environment. Firecrawl searches its previous seven days of indexed pages. The report lists missing pages. An alternative is to pass an archive supplied by the data publisher:
 
 ```sh

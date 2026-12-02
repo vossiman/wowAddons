@@ -15,6 +15,7 @@ local function refresh()
 end
 
 function NS.SelectFlipPurchase(id, name, target, forecast, stamp)
+    buying = nil
     local outlook
     if forecast and forecast[19] then
         outlook = {}
@@ -78,6 +79,9 @@ end
 local function hook(name, fn)
     if C_AuctionHouse and C_AuctionHouse[name] then hooksecurefunc(C_AuctionHouse, name, fn) end
 end
+
+-- A new browse supersedes any unconfirmed order quote.
+hook("SendBrowseQuery", function() buying = nil end)
 
 hook("StartCommoditiesPurchase", function(id, quantity)
     buying = nil
