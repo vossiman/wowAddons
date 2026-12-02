@@ -75,7 +75,7 @@ function NS.Tabs.Sell()
         local p = NS.Price(entry.id)
         if p and p[P.COMMODITY] == 1 then
             local post = math.ceil(p[P.POST] / 100) * 100
-            local row = { left = string.format("%s x%d", entry.link or entry.id, entry.count), sort = post * entry.count }
+            local row = { itemID = entry.id, key = entry.id, left = string.format("%s x%d", entry.link or entry.id, entry.count), sort = post * entry.count }
             if p[P.VENDOR] >= post * NS.CUT then
                 row.right = "vendor it: " .. NS.Money(p[P.VENDOR] * entry.count)
                 row.sort = p[P.VENDOR] * entry.count
@@ -109,7 +109,7 @@ function NS.Tabs.Farm()
             local perKill = f[F.LOOT] + (skinner and f[F.SKIN] or 0)
             local rate = math.min(kph, f[F.CAP])
             rows[#rows + 1] = {
-                sort = perKill * rate,
+                key = f, sort = perKill * rate,
                 left = string.format("%s |cff999999(%d-%d)|r %s", f[F.NAME], f[F.LO], f[F.HI], zoneName),
                 right = NS.Money(perKill * rate) .. "/h",
                 tip = string.format("%s per kill at %d kills per hour.\nDrops: %s%s", NS.Money(perKill), rate, f[F.TOP],
@@ -134,7 +134,7 @@ function NS.Tabs.Craft()
             local cooldown = r[R.COOLDOWN] > 0 and string.format("  |cff66ccffevery %.1fh|r", r[R.COOLDOWN]) or ""
             if r[R.COOLDOWN] < 0 then cooldown = "  |cffaaaaaacooldown unknown|r" end
             rows[#rows + 1] = {
-                sort = r[R.PROFIT] * math.min(r[R.SOLD], 50),
+                itemID = r[R.ITEM], key = r, sort = r[R.PROFIT] * math.min(r[R.SOLD], 50),
                 left = string.format("%s |cff999999%s %s|r%s", r[R.NAME], r[R.PROF], need, cooldown),
                 right = "+" .. NS.Money(r[R.PROFIT]),
                 tip = string.format("Materials %s, profit %s after the cut.\n%d sold per day.", NS.Money(r[R.COST]),
@@ -278,18 +278,20 @@ function NS.Tabs.Flip()
             end
         end
         rows[#rows + 1] = {
+            itemID = id, key = id, title = name, history = (data.flipHistory or {})[id], forecast = f,
+            detailStatus = searchedItem == id and liveHeader or range,
             left = label,
             right = range,
             actionText = "Search",
             action = function() searchFlip(id, name, target, f, data.t) end,
-            tip = string.format("%s\nSnapshot ask: %s each\nBuy range: %s – %s (cheaper is fine)\nResale target: %s each\nMargin at ceiling after AH cut: %s each, before deposits\n7-day median ask: %s (%d hourly samples)\n%d units traded in 24h; ask at target or higher with sales in %d sampled hours.",
-                name, NS.Money(ask), NS.Money(low), NS.Money(ceiling), NS.Money(target),
-                NS.Money(target * NS.CUT - ceiling), NS.Money(median), samples, volume, hits) .. "\n\n" .. plan
+            tip = string.format("|cffffd270Market prices|r\nSnapshot ask: %s each\nBuy range: %s – %s (cheaper is fine)\nResale target: %s each\nMargin at ceiling after AH cut: %s each, before deposits\n7-day median ask: %s (%d hourly samples)\n%d units traded in 24h; ask at target or higher with sales in %d sampled hours.",
+                NS.Money(ask), NS.Money(low), NS.Money(ceiling), NS.Money(target),
+                NS.Money(target * NS.CUT - ceiling), NS.Money(median), samples, volume, hits) .. "\n\n|cffffd270Trade plan|r\n" .. plan
                 .. "\nFrom snapshot time; range = middle 50%. Limits: 10% of gold, 1% of daily volume and near-price depth. Assumes all units fill at this price and resell; excludes lost deposits.",
         }
     end
     if liveHeader then return rows, liveHeader, livePlan end
-    local header = #rows > 0 and "Click an item for live auctions." or "No qualifying flips in the sampled items."
+    local header = #rows > 0 and "Select an item, then Search for live auctions." or "No qualifying flips in the sampled items."
     if (data.flipMisses or 0) > 0 then header = header .. " Some histories unavailable." end
     return rows, string.format("%s  Snapshot: %d min old.", header, age)
 end
@@ -348,6 +350,7 @@ function NS.Tabs.Backlog()
         local status = remaining == 0 and "Listed" or ("Target " .. NS.Money(lot.target))
         if ended > 0 then status = "Ended • check mail" end
         rows[#rows + 1] = {
+            key = lot, itemID = lot.id, title = lot.name, history = lot.history, forecast = lot.forecast,
             left = string.format("%s x%d", lot.name, lot.quantity),
             right = "Paid " .. paid .. " ea  /  " .. status,
             tip = string.format("%s\nBought: %s\n%d units for %s total (average %s each)\nListed via Backlog: %d / %d\nResale target: %s each",

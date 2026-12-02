@@ -20,7 +20,8 @@ function NS.SelectFlipPurchase(id, name, target, forecast, stamp)
         outlook = {}
         for i = 12, 21 do outlook[i] = forecast[i] end
     end
-    selected = { id = id, name = name, target = target, ceiling = forecast and forecast[5],
+    local data = NS.Data()
+    selected = { history = data and data.flipHistory and data.flipHistory[id], id = id, name = name, target = target, ceiling = forecast and forecast[5],
                  forecast = outlook, forecastTime = outlook and stamp }
 end
 
@@ -77,7 +78,7 @@ end
 hook("StartCommoditiesPurchase", function(id, quantity)
     buying = nil
     if selected and selected.id == id and quantity and quantity > 0 then
-        buying = { id = id, name = selected.name, target = selected.target, quantity = quantity,
+        buying = { history = selected.history, id = id, name = selected.name, target = selected.target, quantity = quantity,
                    ceiling = selected.ceiling, forecast = selected.forecast, forecastTime = selected.forecastTime }
     end
 end)

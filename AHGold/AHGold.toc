@@ -10,4 +10,5 @@
 Core.lua
 FlipLedger.lua
 Tabs.lua
+PriceChart.lua
 Window.lua

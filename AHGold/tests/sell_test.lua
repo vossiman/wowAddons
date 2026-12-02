@@ -52,10 +52,21 @@ local function newFrame(frameType, name, parent)
         "SetSize", "SetHeight", "SetPoint", "SetFrameStrata", "SetBackdrop", "SetBackdropColor",
         "SetBackdropBorderColor", "SetMovable", "EnableMouse", "EnableMouseWheel",
         "RegisterForDrag", "SetClampedToScreen", "SetWidth", "SetJustifyH", "SetWordWrap",
-        "SetJustifyV", "SetEnabled",
+        "SetJustifyV", "SetEnabled", "SetResizable", "SetResizeBounds", "ClearAllPoints",
+        "SetNormalTexture", "SetTexture", "SetColorTexture", "SetAllPoints", "SetSpacing",
+        "SetThumbTexture", "SetOrientation", "SetObeyStepOnDrag", "SetValueStep", "SetMinMaxValues",
+        "SetHighlightTexture", "SetScrollChild", "SetVerticalScroll", "SetThickness", "SetStartPoint", "SetEndPoint",
     }) do
         frame[method] = noop
     end
+    function frame.SetSize(self,w,h) self.width,self.height=w,h end
+    function frame.GetWidth(self) return self.width or 500 end
+    function frame.GetHeight(self) return self.height or 400 end
+    function frame.SetHeight(self,h) self.height=h end
+    function frame.SetWidth(self,w) self.width=w end
+    function frame.SetValue(self,v) if self.scripts.OnValueChanged then self.scripts.OnValueChanged(self,v) end end
+    function frame.CreateTexture(self) return newFrame("Texture",nil,self) end
+    function frame.CreateLine(self) return newFrame("Line",nil,self) end
     function frame.SetScript(self, event, fn) self.scripts[event] = fn end
     function frame.GetStringHeight() return 64 end
     function frame.SetText(self, text) self.text = text end
@@ -77,6 +88,7 @@ end
 
 _G.CreateFrame = newFrame
 _G.UIParent = newFrame("Frame")
+UIParent:SetSize(1440,900)
 _G.UISpecialFrames = {}
 _G.SlashCmdList = {}
 _G.GameTooltip = { Hide = noop }
@@ -140,6 +152,7 @@ end
 hooksecurefunc = function(_, method, fn) hooks[method] = fn end
 assert(loadfile("AHGold/FlipLedger.lua"))(nil, NS)
 assert(loadfile("AHGold/Tabs.lua"))(nil, NS)
+assert(loadfile("AHGold/PriceChart.lua"))(nil, NS)
 assert(loadfile("AHGold/Window.lua"))(nil, NS)
 
 local function sellAction()
@@ -255,7 +268,14 @@ check("Flip opens a live search for the clicked row", function()
     SlashCmdList.AHGOLD("flip")
     for _, frame in ipairs(frames) do
         if frame.row and frame.row.actionText == "Search" then
-            frame.scripts.OnMouseUp(frame, "LeftButton")
+            frame.scripts.OnClick(frame)
+            break
+        end
+    end
+    equal(0, starts, "selecting a row only opens its details")
+    for _, frame in ipairs(frames) do
+        if frame.text == "Search" and frame.shown and frame.scripts.OnClick then
+            frame.scripts.OnClick(frame)
             break
         end
     end
@@ -332,6 +352,22 @@ check("Backlog records a confirmed lot once at its quoted total and prepares a c
     equal(1, #book)
     UnitGUID = function() return "other-alt" end
     equal(0, #NS.FlipLots())
+end)
+
+check("Trader chart shows recorded prices and supported horizons, then clears on empty data", function()
+    local chart = NS.CreatePriceChart(UIParent)
+    chart:SetSize(380, 140)
+    local f = { [12]=6, [13]=300, [14]=340, [15]=370, [16]=0 }
+    chart:Draw({290, 300, 0, 320}, f)
+    local drawn = 0
+    for _, widget in ipairs(frames) do
+        if widget.parent == chart and widget.frameType == "Line" and widget.shown then drawn = drawn + 1 end
+    end
+    equal(9, drawn, "grid, two historical segments plus first point, one forecast range and median")
+    chart:Draw({}, {})
+    for _, widget in ipairs(frames) do
+        if widget.parent == chart and widget.frameType == "Line" then equal(false, widget.shown) end
+    end
 end)
 
 if failures > 0 then

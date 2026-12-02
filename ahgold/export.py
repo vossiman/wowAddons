@@ -110,6 +110,12 @@ def write_addon(addons_dir, house, snapshot_ms, rows, drops, recipes, skills, fa
     out += [lua_row(c) + "," for c in crafts]
     out += ["},", f"flipMisses = {flip_misses},", "flips = {"]
     out.extend(lua_row(row) + "," for row in flips or [])
+    out += ["},", "flipHistory = {"]
+    for flip in flips or []:
+        item_id = flip[0]
+        samples = (by_id[item_id].get("s") or [])[-24:]
+        hourly = [p if isinstance(p, (int, float)) and p > 0 else 0 for p in samples]
+        out.append(f"[{item_id}]=" + lua_row(hourly) + ",")
     out += ["},", "}", ""]
     target = addons_dir / "AHGoldData"
     target.mkdir(exist_ok=True)
