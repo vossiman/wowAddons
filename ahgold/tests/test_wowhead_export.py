@@ -3,7 +3,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from export import cooldown_hours, recipe_rows
+from tempfile import TemporaryDirectory
+from export import cooldown_hours, recipe_rows, write_addon
 
 
 class ExportTests(unittest.TestCase):
@@ -12,6 +13,14 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(cooldown_hours({"spell": 18560, "cooldown_hours": 22.5}), 22.5)
         self.assertEqual(cooldown_hours({"spell": 18560, "cooldown_hours": None}), 0)
         self.assertEqual(cooldown_hours({"spell": 18560, "cooldown_unknown": True}), -1)
+
+    def test_flip_history_exports_last_24_samples_and_preserves_gaps(self):
+        row = dict(id=1, ask=100, sell=0, vol24=200, commodity=True, s=[999, None, 0, -1] + [100]*21)
+        with TemporaryDirectory() as output:
+            target, *_ = write_addon(Path(output), "test", 0, [row], {"mobs": [], "items": {}},
+                                     {"recipes": [], "vendor": {}}, {}, "H", 80, flips=[[1]])
+            history = (target / "Data.lua").read_text().split("flipHistory = {")[1]
+            self.assertIn("[1]={" + ",".join(["0"]*3 + ["100"]*21) + "}", history)
 
     def test_all_professions_keep_skill_and_observed_cooldown(self):
         professions = ["Alchemy", "Blacksmithing", "Cooking", "Enchanting", "Engineering",

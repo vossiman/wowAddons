@@ -142,6 +142,7 @@ panel:SetPoint("BOTTOMRIGHT", -16, 22)
 local heading = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 heading:SetPoint("TOPLEFT")
 heading:SetJustifyH("LEFT")
+heading:SetWordWrap(false)
 local action = button("Search", 90, function() end)
 action:ClearAllPoints()
 action:SetPoint("TOPRIGHT", panel)
@@ -171,7 +172,7 @@ local function drawDetails(row)
     action:SetShown(row ~= nil and row.action ~= nil)
     action:SetText(row and row.actionText or "")
     local history = row and row.history
-    local width = math.max(80, scroll:GetWidth())
+    local width = math.max(80, win:GetWidth() - list:GetWidth() - 12 - 32 - 16 - 22)
     content:SetWidth(width)
     local height = 0
     local hasGraph = history and #history > 0
@@ -262,11 +263,6 @@ Refresh = function()
     rows, text = NS.Tabs[view]()
     local w, h = win:GetWidth(), win:GetHeight()
     header:SetWidth(w-24)
-    if view == "Flip" and #rows > 0 then
-        text = string.format("%d opportunities   •   Snapshot %d min old   •   Select an item to inspect prices.",
-            #rows, NS.DataAgeMinutes())
-        if (NS.Data().flipMisses or 0) > 0 then text = text .. " Some histories unavailable." end
-    end
     header:SetText(text)
     local top = math.max(84, 66 + header:GetStringHeight())
     list:SetPoint("TOPLEFT", 12, -top)
@@ -274,9 +270,10 @@ Refresh = function()
     visible = math.max(1, math.floor(list:GetHeight()/ROW_HEIGHT))
     maxOffset = math.max(0, #rows-visible)
     if previous ~= view then detailKey = nil end
-    offset = math.max(0, math.min(offset, maxOffset))
+    local requestedOffset = math.max(0, math.min(offset, maxOffset))
     slider:SetMinMaxValues(0, math.max(1, maxOffset))
-    slider:SetValue(offset)
+    offset = requestedOffset
+    slider:SetValue(requestedOffset)
     slider:SetShown(maxOffset > 0)
     local pick = rows[1]
     for _, row in ipairs(rows) do

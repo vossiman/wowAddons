@@ -64,7 +64,16 @@ local function newFrame(frameType, name, parent)
     function frame.GetHeight(self) return self.height or 400 end
     function frame.SetHeight(self,h) self.height=h end
     function frame.SetWidth(self,w) self.width=w end
-    function frame.SetValue(self,v) if self.scripts.OnValueChanged then self.scripts.OnValueChanged(self,v) end end
+    function frame.SetValue(self,v)
+        v = math.max(self.min or 0, math.min(self.max or v, v))
+        if self.value == v then return end
+        self.value = v
+        if self.scripts.OnValueChanged then self.scripts.OnValueChanged(self,v) end
+    end
+    function frame.SetMinMaxValues(self,lo,hi)
+        self.min,self.max = lo,hi
+        self:SetValue(self.value or lo)
+    end
     function frame.CreateTexture(self) return newFrame("Texture",nil,self) end
     function frame.CreateLine(self) return newFrame("Line",nil,self) end
     function frame.SetScript(self, event, fn) self.scripts[event] = fn end
@@ -354,6 +363,26 @@ check("Backlog records a confirmed lot once at its quoted total and prepares a c
     equal(0, #NS.FlipLots())
 end)
 
+check("Switching to a shorter list resets a clamped scrollbar", function()
+    local function list(n, prefix)
+        local result = {}
+        for i = 1, n do result[i] = {left = prefix .. i, key = i} end
+        return result, prefix
+    end
+    local sell, farm = NS.Tabs.Sell, NS.Tabs.Farm
+    NS.Tabs.Sell = function() return list(90, "Sell ") end
+    NS.Tabs.Farm = function() return list(30, "Farm ") end
+    SlashCmdList.AHGOLD("sell")
+    AHGoldWindow.scripts.OnMouseWheel(AHGoldWindow, -20)
+    SlashCmdList.AHGOLD("farm")
+    local first
+    for _, widget in ipairs(frames) do
+        if widget.row and widget.shown then first = widget.row.left; break end
+    end
+    equal("Farm 1", first)
+    NS.Tabs.Sell, NS.Tabs.Farm = sell, farm
+end)
+
 check("Trader chart shows recorded prices and supported horizons, then clears on empty data", function()
     local chart = NS.CreatePriceChart(UIParent)
     chart:SetSize(380, 140)
@@ -363,7 +392,7 @@ check("Trader chart shows recorded prices and supported horizons, then clears on
     for _, widget in ipairs(frames) do
         if widget.parent == chart and widget.frameType == "Line" and widget.shown then drawn = drawn + 1 end
     end
-    equal(9, drawn, "grid, two historical segments plus first point, one forecast range and median")
+    equal(9, drawn, "grid, one historical segment and two isolated/start points, one forecast range and median")
     chart:Draw({}, {})
     for _, widget in ipairs(frames) do
         if widget.parent == chart and widget.frameType == "Line" then equal(false, widget.shown) end

@@ -11,7 +11,7 @@ function NS.CreatePriceChart(parent)
     end
     local highLabel = label("TOPLEFT", "TOPLEFT", 0, -2)
     local lowLabel = label("BOTTOMLEFT", "BOTTOMLEFT", 0, 16)
-    label("BOTTOMLEFT", "BOTTOMLEFT", 0, 0):SetText("−23h")
+    label("BOTTOMLEFT", "BOTTOMLEFT", 0, 0):SetText("-23h")
     label("BOTTOM", "BOTTOM", 0, 0):SetText("Snapshot")
     label("BOTTOMRIGHT", "BOTTOMRIGHT", 0, 0):SetText("+24h")
     local function line(x1, y1, x2, y2, r, g, b, thickness)
