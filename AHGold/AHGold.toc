@@ -1,0 +1,14 @@
+## Interface: 16001
+## Title: |cffffd700AH|rGold
+## Notes: Flip goods priced under their ceiling, track purchases and post with one click, fed by ahgold.py export. /ahg to open.
+## Author: vossi
+## Version: 0.1.0
+## OptionalDeps: AHGoldData, Auctionator
+## SavedVariables: AHGoldDB
+## X-License: MIT
+
+Core.lua
+FlipLedger.lua
+Tabs.lua
+PriceChart.lua
+Window.lua

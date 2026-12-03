@@ -1,0 +1,756 @@
+-- Behavioral tests for Sell posting. Run from the repo root with:
+-- texlua AHGold/tests/sell_test.lua
+
+local failures = 0
+local messages, frames = {}, {}
+local state
+
+local function resetState()
+    messages = {}
+    state = {
+        age = 10,
+        slots = 1,
+        currentItemID = nil,
+        itemExists = true,
+        sellItemValid = true,
+        needsConfirmation = false,
+        postPrice = 200,
+        postCalls = 0,
+        cacheCalls = 0,
+        lastUnitPrice = nil,
+    }
+end
+
+local function check(name, fn)
+    resetState()
+    local ok, err = pcall(fn)
+    if ok then
+        print("PASS " .. name)
+    else
+        failures = failures + 1
+        print("FAIL " .. name .. ": " .. tostring(err))
+        if #messages > 0 then print("  messages: " .. table.concat(messages, " | ")) end
+    end
+end
+
+local function equal(expected, actual, message)
+    if expected ~= actual then
+        error((message or "values differ") .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual), 2)
+    end
+end
+
+local function noop() end
+
+local function newFrame(frameType, name, parent)
+    local frame = {
+        frameType = frameType,
+        parent = parent,
+        scripts = {},
+        shown = true,
+    }
+    for _, method in ipairs({
+        "SetSize", "SetHeight", "SetPoint", "SetFrameStrata", "SetBackdrop", "SetBackdropColor",
+        "SetBackdropBorderColor", "SetMovable", "EnableMouse", "EnableMouseWheel",
+        "RegisterForDrag", "SetClampedToScreen", "SetWidth", "SetJustifyH", "SetWordWrap",
+        "SetJustifyV", "SetEnabled", "SetResizable", "SetResizeBounds", "ClearAllPoints",
+        "SetNormalTexture", "SetTexture", "SetColorTexture", "SetAllPoints", "SetSpacing",
+        "SetThumbTexture", "SetOrientation", "SetObeyStepOnDrag", "SetValueStep", "SetMinMaxValues",
+        "SetHighlightTexture", "SetScrollChild", "SetVerticalScroll", "SetThickness", "SetStartPoint", "SetEndPoint",
+    }) do
+        frame[method] = noop
+    end
+    function frame.SetSize(self,w,h) self.width,self.height=w,h end
+    function frame.GetWidth(self) return self.width or 500 end
+    function frame.GetHeight(self) return self.height or 400 end
+    function frame.SetHeight(self,h) self.height=h end
+    function frame.SetWidth(self,w) self.width=w end
+    function frame.SetValue(self,v)
+        v = math.max(self.min or 0, math.min(self.max or v, v))
+        if self.value == v then return end
+        self.value = v
+        if self.scripts.OnValueChanged then self.scripts.OnValueChanged(self,v) end
+    end
+    function frame.SetMinMaxValues(self,lo,hi)
+        self.min,self.max = lo,hi
+        self:SetValue(self.value or lo)
+    end
+    function frame.CreateTexture(self) return newFrame("Texture",nil,self) end
+    function frame.CreateLine(self) return newFrame("Line",nil,self) end
+    function frame.SetScript(self, event, fn) self.scripts[event] = fn end
+    function frame.GetStringHeight() return 64 end
+    function frame.SetText(self, text) self.text = text end
+    function frame.SetShown(self, shown) self.shown = shown end
+    function frame.IsShown(self) return self.shown end
+    function frame.Hide(self) self.shown = false end
+    function frame.Show(self)
+        self.shown = true
+        if self.scripts.OnShow then self.scripts.OnShow(self) end
+    end
+    function frame.GetParent(self) return self.parent end
+    function frame.CreateFontString(self, ...)
+        return newFrame("FontString", nil, self)
+    end
+    if name then _G[name] = frame end
+    frames[#frames + 1] = frame
+    return frame
+end
+
+_G.CreateFrame = newFrame
+_G.UIParent = newFrame("Frame")
+UIParent:SetSize(1440,900)
+_G.UISpecialFrames = {}
+_G.SlashCmdList = {}
+_G.GameTooltip = { Hide = noop }
+_G.AHGoldDB = { kph = 80, zoneOnly = true, mineOnly = true }
+_G.Enum = { ItemCommodityStatus = { Commodity = 1 } }
+_G.ItemLocation = {
+    CreateFromBagAndSlot = function(_, bag, slot) return { bag = bag, slot = slot } end,
+}
+_G.AuctionHouseFrame = {
+    IsShown = function() return true end,
+    CommoditiesSellFrame = {
+        CachePendingPost = function() state.cacheCalls = state.cacheCalls + 1 end,
+    },
+}
+_G.C_Item = {
+    DoesItemExist = function() return state.itemExists end,
+    GetItemID = function(location)
+        if not state.itemExists then error("GetItemID called for an empty slot") end
+        return state.currentItemID or 100 + location.slot
+    end,
+}
+_G.C_AuctionHouse = {
+    IsThrottledMessageSystemReady = function() return true end,
+    IsSellItemValid = function() return state.sellItemValid end,
+    GetItemCommodityStatus = function() return Enum.ItemCommodityStatus.Commodity end,
+    GetAvailablePostCount = function() return 5 end,
+    PostCommodity = function(_, _, _, unitPrice)
+        state.postCalls = state.postCalls + 1
+        state.lastUnitPrice = unitPrice
+        return state.needsConfirmation
+    end,
+}
+_G.C_Container = {
+    GetContainerNumSlots = function(bag) return bag == 0 and state.slots or 0 end,
+    GetContainerItemInfo = function(bag, slot)
+        if bag ~= 0 or slot > state.slots then return nil end
+        return { itemID = 100 + slot, stackCount = 5, hyperlink = "Test commodity", isBound = false }
+    end,
+}
+
+local NS = {
+    P = { LOW = 1, POST = 2, SOLD = 3, VENDOR = 4, COMMODITY = 5 },
+    F = {},
+    R = {},
+    CUT = 0.95,
+    Print = function(msg) messages[#messages + 1] = msg end,
+    DataAgeMinutes = function() return state.age end,
+    Data = function() return nil end,
+    Price = function() return { 100, state.postPrice, 20, 0, 1 } end,
+    Money = function(copper) return tostring(copper) end,
+    On = noop,
+    Tabs = {},
+}
+
+local events, hooks = {}, {}
+NS.On = function(event, fn) events[event] = fn end
+UnitGUID = function() return "bank-alt" end
+local function hordeCharacter() return "Horde" end
+UnitFactionGroup = hordeCharacter
+time, date = os.time, os.date
+GetTime = os.clock
+for _, method in ipairs({"SendBrowseQuery", "StartCommoditiesPurchase", "ConfirmCommoditiesPurchase", "CancelCommoditiesPurchase", "ConfirmPostCommodity"}) do
+    C_AuctionHouse[method] = noop
+end
+hooksecurefunc = function(_, method, fn) hooks[method] = fn end
+assert(loadfile("AHGold/FlipLedger.lua"))(nil, NS)
+assert(loadfile("AHGold/Tabs.lua"))(nil, NS)
+assert(loadfile("AHGold/PriceChart.lua"))(nil, NS)
+assert(loadfile("AHGold/Window.lua"))(nil, NS)
+
+local function sellAction()
+    local rows = NS.Tabs.Sell()
+    equal(1, #rows, "Sell row count")
+    return rows[1].action
+end
+
+local function clickPostNext()
+    AHGoldWindow:Hide()
+    AHGoldWindow:Show()
+    local postNext
+    for _, frame in ipairs(frames) do
+        if frame.text == "Post next" then postNext = frame end
+    end
+    equal("table", type(postNext), "Post next button")
+    postNext.scripts.OnClick(postNext)
+end
+
+check("moved bag slot cannot post a different item", function()
+    state.currentItemID = 202
+    local ok = sellAction()()
+    equal(false, ok, "post result")
+    equal(0, state.postCalls, "PostCommodity calls")
+end)
+
+check("empty bag slot fails before GetItemID", function()
+    state.itemExists = false
+    local ok = sellAction()()
+    equal(false, ok, "post result")
+    equal(0, state.postCalls, "PostCommodity calls")
+end)
+
+check("stale price data blocks posting", function()
+    state.age = 91
+    local ok = sellAction()()
+    equal(false, ok, "post result")
+    equal(0, state.postCalls, "PostCommodity calls")
+end)
+
+check("immediate post is handled without confirmation cache", function()
+    state.needsConfirmation = false
+    local ok = sellAction()()
+    equal(true, ok, "handled result")
+    equal(1, state.postCalls, "PostCommodity calls")
+    equal(0, state.cacheCalls, "CachePendingPost calls")
+end)
+
+check("confirmation pending post is handled and cached", function()
+    state.needsConfirmation = true
+    local ok = sellAction()()
+    equal(true, ok, "handled result")
+    equal(1, state.postCalls, "PostCommodity calls")
+    equal(1, state.cacheCalls, "CachePendingPost calls")
+    equal(true, (messages[#messages] or ""):find("confirm", 1, true) ~= nil, "confirmation message")
+end)
+
+check("post price rounds up to whole silver", function()
+    state.postPrice = 201
+    state.needsConfirmation = true
+    local ok = sellAction()()
+    equal(true, ok, "handled result")
+    equal(300, state.lastUnitPrice, "unit price")
+end)
+
+check("Post next stops after one immediate post", function()
+    state.slots = 2
+    state.needsConfirmation = false
+    clickPostNext()
+    equal(1, state.postCalls, "PostCommodity calls")
+end)
+
+check("Post next skips a failed row and stops after a handled row", function()
+    local originalSell = NS.Tabs.Sell
+    local calls = { 0, 0, 0 }
+    NS.Tabs.Sell = function()
+        return {
+            { action = function() calls[1] = calls[1] + 1; return false end },
+            { action = function() calls[2] = calls[2] + 1; return true end },
+            { action = function() calls[3] = calls[3] + 1; return true end },
+        }, "test"
+    end
+    clickPostNext()
+    equal(1, calls[1], "failed row calls")
+    equal(1, calls[2], "handled row calls")
+    equal(0, calls[3], "later row calls")
+    NS.Tabs.Sell = originalSell
+end)
+
+check("Post next stops after a global failure", function()
+    local originalSell = NS.Tabs.Sell
+    local calls = { 0, 0 }
+    NS.Tabs.Sell = function()
+        return {
+            { action = function() calls[1] = calls[1] + 1; return false, true end },
+            { action = function() calls[2] = calls[2] + 1; return true end },
+        }, "test"
+    end
+    clickPostNext()
+    equal(1, calls[1], "global failure calls")
+    equal(0, calls[2], "later row calls")
+    NS.Tabs.Sell = originalSell
+end)
+
+check("Flip opens a live search for the clicked row", function()
+    unpack = unpack or table.unpack
+    NS.Data = function() return { flips = { { 4371, "Bronze Tube", 399, 350, 420, 500, 530, 900, 90, 168, 9, 8, 320, 400, 490, 8, 390, 500, 600, 0, 0 } } } end
+    AuctionHouseFrameDisplayMode = { Buy = "Buy" }
+    local selection, search, starts = nil, nil, 0
+    AuctionHouseFrame.SetDisplayMode = function(_, mode) selection = mode end
+    AuctionHouseFrame.SetSearchText = function(_, name) search = name end
+    AuctionHouseFrame.SearchBar = { StartSearch = function() starts = starts + 1 end }
+    SlashCmdList.AHGOLD("flip")
+    for _, frame in ipairs(frames) do
+        if frame.row and frame.row.actionText == "Search" then
+            frame.scripts.OnClick(frame)
+            break
+        end
+    end
+    equal(0, starts, "selecting a row only opens its details")
+    for _, frame in ipairs(frames) do
+        if frame.text == "Search" and frame.shown and frame.scripts.OnClick then
+            frame.scripts.OnClick(frame)
+            break
+        end
+    end
+    GetMoney = function() return 10000 end
+    NS.Safe = function(v) return v end
+    local _, pending = NS.Tabs.Flip()
+    equal(true, pending:find("Checking live price", 1, true) ~= nil)
+    local price
+    C_AuctionHouse.GetBrowseResults = function()
+        return { { itemKey = { itemID = 9999 }, minPrice = 2 }, { itemKey = { itemID = 4371 }, minPrice = price } }
+    end
+    events.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
+    local _, unavailable = NS.Tabs.Flip()
+    equal(true, unavailable:find("No matching live price", 1, true) ~= nil)
+    for _, quote in ipairs({ {421, "DON’T BUY"}, {420, "BUY"}, {355, "BUY"} }) do
+        price = quote[1]
+        local rows, header, plan = NS.Tabs.Flip()
+        local units = price <= 420 and math.floor(2500 / price) or 0 -- a quarter of the 1g wallet
+        equal(true, plan:find("Spend " .. units * price, 1, true) ~= nil)
+        equal(true, plan:find("+24h:", 1, true) ~= nil)
+        equal(true, rows[1].left:find(quote[2] .. "|r", 1, true) ~= nil)
+        equal(true, header:find(rows[1].left, 1, true) ~= nil)
+        equal(true, header:find("Live " .. price .. " / max 420", 1, true) ~= nil)
+    end
+    C_AuctionHouse.GetCommoditySearchResultInfo = function() return { unitPrice = 800, quantity = 4 } end
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(4371)
+    local _, detail = NS.Tabs.Flip()
+    equal(true, detail:find("Live 800 / max 420", 1, true) ~= nil)
+    hooks.SendBrowseQuery({searchString = ""})
+    equal(false, NS.FlipBrowseUpdated(), "full scan drops the tracked browse")
+    local _, cleared = NS.Tabs.Flip()
+    equal(nil, cleared:find("Live 800", 1, true))
+    NS.ClearFlipSearch()
+    equal("Buy", selection)
+    equal("Bronze Tube", search)
+    equal(1, starts)
+    equal(0, state.postCalls)
+    state.age = 91
+    equal(0, #NS.Tabs.Flip())
+end)
+
+check("Backlog records a confirmed lot once at its quoted total and prepares a capped resale", function()
+    local id = 101
+    AHGoldDB.flipBooks = nil
+    NS.SelectFlipPurchase(id, "Turtle Scale", 500)
+    hooks.StartCommoditiesPurchase(id, 3)
+    events.COMMODITY_PRICE_UPDATED(355, 1066)
+    hooks.ConfirmCommoditiesPurchase(id, 3)
+    events.COMMODITY_PURCHASED(id, 3)
+    events.COMMODITY_PURCHASE_SUCCEEDED()
+    local book = NS.FlipLots()
+    equal(1, #book)
+    equal(1066, book[1].total)
+    equal(3, NS.FlipUnlisted(book[1]))
+    local quantity, price
+    local sell = AuctionHouseFrame.CommoditiesSellFrame
+    sell.IsShown = function() return true end
+    sell.QuantityInput = { SetQuantity = function(_, n) quantity = n end }
+    sell.PriceInput = { SetAmount = function(_, n) price = n end }
+    AuctionHouseFrame.SetPostItem = function(_, location) sell.GetItem = function() return location end end
+    SlashCmdList.AHGOLD("backlog")
+    NS.Tabs.Backlog()[1].action()
+    equal(3, quantity)
+    equal(500, price)
+    equal(0, state.postCalls)
+    C_AuctionHouse.GetAuctionInfoByID = function() return {itemKey = {itemID = id}} end
+    hooks.PostCommodity({bag=0,slot=1}, 3, 2, price)
+    equal(3, NS.FlipUnlisted(book[1]))
+    events.AUCTION_HOUSE_AUCTION_CREATED(999)
+    equal(1, NS.FlipUnlisted(book[1]))
+    events.AUCTION_CANCELED(999)
+    equal(3, NS.FlipUnlisted(book[1]))
+    hooks.StartCommoditiesPurchase(id, 1)
+    events.COMMODITY_PRICE_UPDATED(355, 355)
+    hooks.ConfirmCommoditiesPurchase(id, 1)
+    events.COMMODITY_PURCHASE_FAILED()
+    events.COMMODITY_PURCHASE_SUCCEEDED()
+    equal(1, #book)
+    UnitGUID = function() return "other-alt" end
+    equal(0, #NS.FlipLots())
+end)
+
+check("A sold auction is final and late identity cannot detach the next draft", function()
+    local a = {id=101, quantity=3, listings={}}
+    local b = {id=102, quantity=2, listings={}}
+    AHGoldDB.flipBooks = {[UnitGUID("player")]={a,b}}
+    Enum.AuctionStatus = {Sold=1}
+    C_AuctionHouse.HasFullOwnedAuctionResults = function() return true end
+    C_AuctionHouse.GetAuctionInfoByID = function() return nil end
+    NS.SetFlipSellLot(a)
+    hooks.PostCommodity({bag=0, slot=1}, 3, 3, 500)
+    events.AUCTION_HOUSE_AUCTION_CREATED(7001)
+    NS.SetFlipSellLot(b)
+    C_AuctionHouse.GetOwnedAuctions = function()
+        return {{auctionID=7001, itemKey={itemID=101}, status=1, quantity=3}}
+    end
+    events.OWNED_AUCTIONS_UPDATED()
+    equal(3, a.sold)
+    C_AuctionHouse.GetOwnedAuctions = function() return {} end
+    events.OWNED_AUCTIONS_UPDATED()
+    equal(0, NS.FlipEnded(a))
+    equal(0, NS.FlipUnlisted(a))
+    C_AuctionHouse.GetAuctionInfoByID = function() return {itemKey={itemID=102}} end
+    hooks.PostCommodity({bag=0, slot=2}, 3, 2, 500)
+    events.AUCTION_HOUSE_AUCTION_CREATED(7002)
+    equal(2, b.listings[7002].quantity)
+end)
+
+check("Mixed tiers above the unit ceiling never produce BUY", function()
+    NS.SelectFlipPurchase(101, "Test", 500, {[5]=420})
+    C_AuctionHouse.GetNumCommoditySearchResults = function() return 2 end
+    C_AuctionHouse.GetCommoditySearchResultInfo = function(_, i)
+        return i == 1 and {quantity=10, unitPrice=300} or {quantity=5, unitPrice=600}
+    end
+    hooks.StartCommoditiesPurchase(101, 15)
+    events.COMMODITY_PRICE_UPDATED(400, 6000)
+    local _, _, verdict = NS.FlipQuote(101)
+    equal("DON’T BUY", verdict)
+    NS.SelectFlipPurchase(101, "Test", 500, {[5]=420})
+    equal(nil, NS.FlipQuote(101), "new search clears previous order")
+    NS.ClearFlipSearch()
+    equal(nil, NS.FlipQuote(101))
+end)
+
+check("Switching to a shorter list resets a clamped scrollbar", function()
+    local function list(n, prefix)
+        local result = {}
+        for i = 1, n do result[i] = {left = prefix .. i, key = i} end
+        return result, prefix
+    end
+    local sell, farm = NS.Tabs.Sell, NS.Tabs.Farm
+    AHGoldDB.extras = true
+    NS.Tabs.Sell = function() return list(90, "Sell ") end
+    NS.Tabs.Farm = function() return list(30, "Farm ") end
+    SlashCmdList.AHGOLD("sell")
+    AHGoldWindow.scripts.OnMouseWheel(AHGoldWindow, -20)
+    SlashCmdList.AHGOLD("farm")
+    local first
+    for _, widget in ipairs(frames) do
+        if widget.row and widget.shown then first = widget.row.left; break end
+    end
+    equal("Farm 1", first)
+    NS.Tabs.Sell, NS.Tabs.Farm = sell, farm
+    AHGoldDB.extras = false
+    SlashCmdList.AHGOLD("farm")
+    equal(true, (messages[#messages] or ""):find("parked", 1, true) ~= nil, "Farm stays parked without extras")
+end)
+
+check("Trader chart shows recorded prices and supported horizons, then clears on empty data", function()
+    local chart = NS.CreatePriceChart(UIParent)
+    chart:SetSize(380, 140)
+    local f = { [12]=6, [13]=300, [14]=340, [15]=370, [16]=0 }
+    chart:Draw({290, 300, 0, 320}, f)
+    local drawn = 0
+    for _, widget in ipairs(frames) do
+        if widget.parent == chart and widget.frameType == "Line" and widget.shown then drawn = drawn + 1 end
+    end
+    equal(9, drawn, "grid, one historical segment and two isolated/start points, one forecast range and median")
+    chart:Draw({}, {})
+    for _, widget in ipairs(frames) do
+        if widget.parent == chart and widget.frameType == "Line" then equal(false, widget.shown) end
+    end
+end)
+
+check("Buy and Sell reuse Auctionator prices; only the scan button starts its scanner", function()
+    local scans, registrations, update, price = 0, 0, nil, 355
+    Auctionator = {API={v1={
+        GetAuctionPriceByItemID=function(caller, id)
+            equal("AHGold", caller)
+            return id and price
+        end,
+        GetAuctionAgeByItemID=function() return 0 end,
+        RegisterForDBUpdate=function(_, callback) registrations, update = registrations + 1, callback end,
+    }}}
+    AuctionatorConfigFrame = {ScanButton={OnClick=function() scans = scans+1 end}}
+    C_Timer = {After=function(_, callback) callback() end}
+    local function cachedText()
+        for _, widget in ipairs(frames) do
+            if widget.text and widget.text:find("Auctionator cached:", 1, true) then return widget.text end
+        end
+        return ""
+    end
+    for _, tab in ipairs({"flip","sell"}) do
+        SlashCmdList.AHGOLD(tab)
+        equal(true, cachedText():find("355 each (today)", 1, true) ~= nil)
+    end
+    equal(0, scans)
+    equal(1, registrations)
+    for _, widget in ipairs(frames) do
+        if widget.text == "Auctionator Scan" then widget.scripts.OnClick(widget) end
+    end
+    equal(1, scans)
+    price = 375
+    update()
+    equal(true, cachedText():find("375 each", 1, true) ~= nil)
+    Auctionator = nil
+    SlashCmdList.AHGOLD("sell")
+    equal("", cachedText())
+end)
+
+local function flipRow(id, name, ask, ceiling, target)
+    return { id, name, ask, 350, ceiling or 420, target or 500, 530, 900, 90, 168, 9, 8, 320, 400, 490, 8, 390, 500, 600 }
+end
+
+check("Flip lists only goods at or below their ceiling, and a completed scan replaces the snapshot", function()
+    local clock = 100000 -- long after any scan an earlier test reported
+    GetTime = function() return clock end
+    GetMoney = function() return 200000 end
+    NS.Data = function()
+        return { flips = { flipRow(1, "Cheap now", 400), flipRow(2, "Dear now", 480), flipRow(3, "Scan bargain", 470),
+                           flipRow(4, "Sold out", 410) } }
+    end
+    local rows, header = NS.Tabs.Flip()
+    equal(2, #rows, "snapshot rows")
+    equal(true, header:find("2 of 4 tracked goods", 1, true) ~= nil)
+    equal(true, header:find("Scan for live prices", 1, true) ~= nil)
+    -- The scan lists item 3 cheaper than its snapshot and item 1 dearer. Items 2 and 4 are not on sale any more.
+    NS.AuctionatorScanned({
+        { itemKey = { itemID = 1 }, minPrice = 450, totalQuantity = 5 },
+        { itemKey = { itemID = 3 }, minPrice = 320, totalQuantity = 2 },
+        { itemKey = { itemID = 3 }, minPrice = 300, totalQuantity = 9 },
+        { itemKey = { itemID = 4 }, minPrice = 100, totalQuantity = 0 },
+    })
+    clock = clock + 120
+    rows, header = NS.Tabs.Flip()
+    equal(1, #rows, "scan rows: a sold-out good under its snapshot ceiling is gone")
+    equal(3, rows[1].itemID)
+    equal(true, rows[1].left:find("(scan)", 1, true) ~= nil)
+    equal(true, header:find("Auctionator scan: 2 min old", 1, true) ~= nil)
+    equal(true, rows[1].tip:find("Scan estimate: up to 9 units", 1, true) ~= nil, "a quarter of 20g, capped by 1% of volume")
+    -- Stale export levels still work with a fresh scan, and the scan expires after 30 minutes.
+    state.age = 200
+    equal(1, #NS.Tabs.Flip(), "fresh scan with a stale snapshot")
+    clock = clock + 1800
+    equal(0, #NS.Tabs.Flip(), "expired scan with a stale snapshot")
+    state.age = 10
+    equal(2, #NS.Tabs.Flip(), "back to snapshot prices")
+    -- An ordinary search reaches Auctionator's database callback but is not a scan.
+    equal(nil, NS.Tabs.Flip()[1].left:find("(scan)", 1, true))
+    -- The best use of the wallet ranks first, counted in whole units the plan can buy.
+    NS.Data = function() return { flips = { flipRow(1, "Small edge", 415), flipRow(2, "Big edge", 300) } } end
+    equal(2, NS.Tabs.Flip()[1].itemID)
+    GetMoney = function() return 1000 end -- a quarter is 250 copper: not one unit of the dear good
+    NS.Data = function() return { flips = { flipRow(5, "Too dear to buy", 300), flipRow(6, "Affordable", 20, 30, 40) } } end
+    rows = NS.Tabs.Flip()
+    equal(6, rows[1].itemID)
+    equal(true, rows[2].tip:find("up to 0 units", 1, true) ~= nil)
+    NS.Data = function() return nil end
+end)
+
+check("Prices from another market block posting and flips", function()
+    NS.Data = function() return { faction = "Horde", region = "eu", ruleset = "PvP", flips = { flipRow(1, "Cheap now", 400) } } end
+    GetMoney = function() return 200000 end
+    local faction, subzone, region, pvp, hardcore = "Horde", "", 3, true, false
+    UnitFactionGroup = function() return faction end
+    GetSubZoneText = function() return subzone end
+    GetCurrentRegion = function() return region end
+    C_Map = { GetAreaInfo = function(area) return area == 35 and "Booty Bay" or "Elsewhere" end }
+    Enum.GameRule = { PvPRuleset = 1, RPRuleset = 2, HardcoreRuleset = 3 }
+    C_GameRules = { IsGameRuleActive = function(rule) return (rule == 1 and pvp) or (rule == 3 and hardcore) end }
+    local function blocked(reason)
+        local ok, stop = sellAction()()
+        equal(false, ok, "post result")
+        equal(true, stop, "stops Post next")
+        equal(true, (messages[#messages] or ""):find(reason, 1, true) ~= nil, messages[#messages])
+        local rows, header = NS.Tabs.Flip()
+        equal(0, #rows)
+        equal(true, header:find(reason, 1, true) ~= nil, header)
+        local _, sellHeader = NS.Tabs.Sell()
+        equal(true, sellHeader:find("Do not post from here", 1, true) ~= nil)
+    end
+    equal(true, sellAction()(), "matching market posts")
+    equal(1, #NS.Tabs.Flip())
+    faction = "Alliance"; blocked("Horde auction house")
+    faction, subzone = "Horde", "Booty Bay"; blocked("neutral auction house is not supported")
+    -- Even an export of the neutral house is not traded there.
+    local horde = NS.Data()
+    NS.Data = function() return { faction = "Neutral", region = "eu", ruleset = "PvP", flips = horde.flips } end
+    blocked("neutral auction house is not supported")
+    NS.Data = function() return horde end
+    subzone, region = "", 1; blocked("EU region")
+    region, pvp = 3, false; blocked("PvP realms, this one is PvE")
+    -- Hardcore is its own market, and an export of a group nobody could name matches no character.
+    local export = NS.Data()
+    NS.Data = function() export.ruleset = "PvE"; return export end
+    equal(true, sellAction()(), "a PvE export posts on a PvE character")
+    hardcore = true; blocked("PvE realms, this one is HC")
+    hardcore = false
+    NS.Data = function() export.ruleset = "unknown"; return export end
+    blocked("unknown realms")
+    NS.Data = function() export.ruleset = "PvP"; return export end
+    pvp = true
+    equal(2, state.postCalls, "only the matching markets posted")
+    -- A lot bought at the faction house is not listed from the neutral one.
+    local bought = {id=101, name="Turtle Scale", quantity=3, total=900, target=500, listings={}, bought=0, house="Horde"}
+    AHGoldDB.flipBooks = {[UnitGUID("player")]={ bought }}
+    local drafted = 0
+    local sell = AuctionHouseFrame.CommoditiesSellFrame
+    local setQuantity = sell.QuantityInput.SetQuantity
+    sell.QuantityInput.SetQuantity = function(...) drafted = drafted + 1; return setQuantity(...) end
+    subzone = "Booty Bay"
+    NS.Tabs.Backlog()[1].action()
+    equal(0, drafted, "no resale draft at the neutral house")
+    equal(true, (messages[#messages] or ""):find("not listing here", 1, true) ~= nil)
+    subzone = ""
+    NS.Tabs.Backlog()[1].action()
+    equal(1, drafted, "resale draft at the lot's own house")
+    -- The lot remembers its house, so the check holds with no export loaded and for a lot of unknown origin.
+    local export2 = NS.Data
+    NS.Data = function() return nil end
+    faction = "Alliance"
+    NS.Tabs.Backlog()[1].action()
+    equal(1, drafted, "no draft at another faction's house without an export")
+    faction, bought.house = "Horde", nil
+    NS.Tabs.Backlog()[1].action()
+    equal(1, drafted, "no draft for a lot whose house was never recorded")
+    equal(true, (messages[#messages] or ""):find("not recorded", 1, true) ~= nil)
+    bought.house = "Horde"
+    NS.Data = export2
+    sell.QuantityInput.SetQuantity = setQuantity
+    -- A scan made at the neutral house says nothing about the faction house.
+    local clock = 900000
+    GetTime = function() return clock end
+    subzone = "Booty Bay"
+    NS.AuctionatorScanned({ { itemKey = { itemID = 1 }, minPrice = 300, totalQuantity = 4 } })
+    subzone = ""
+    local rows = NS.Tabs.Flip()
+    equal(nil, rows[1].left:find("(scan)", 1, true), "the neutral scan is not used at the faction house")
+    NS.AuctionatorScanned({ { itemKey = { itemID = 1 }, minPrice = 300, totalQuantity = 4 } })
+    equal(true, NS.Tabs.Flip()[1].left:find("(scan)", 1, true) ~= nil, "a scan at this house is used")
+    clock = clock + 4000
+    UnitFactionGroup, GetSubZoneText, GetCurrentRegion, C_Map, C_GameRules, Enum.GameRule = hordeCharacter, nil, nil, nil, nil, nil
+    NS.Data = function() return nil end
+end)
+
+check("An auction that ended offline is settled as sold by the owner", function()
+    local lot = {id=101, name="Turtle Scale", quantity=4, total=1200, target=500, sold=1, proceeds=450,
+                 listings={[7] = {quantity=2, price=480, ended=true}, [8] = {quantity=1, price=500}}, bought=0}
+    AHGoldDB.flipBooks = {[UnitGUID("player")]={ lot }}
+    local rows, header = NS.Tabs.Backlog()
+    equal(true, rows[1].tip:find("/ahg sold", 1, true) ~= nil, "the lot explains how to settle it")
+    equal(true, header:find("Sold 1 units", 1, true) ~= nil, header)
+    SlashCmdList.AHGOLD("backlog")
+    -- Only one of the two ended units sold: the other stays ended and can be relisted.
+    SlashCmdList.AHGOLD("sold 1")
+    equal(2, lot.sold)
+    equal(450 + 480, lot.proceeds, "credited at the listed price")
+    equal(1, NS.FlipEnded(lot))
+    SlashCmdList.AHGOLD("sold 0")
+    equal(2, lot.sold, "zero settles nothing")
+    SlashCmdList.AHGOLD("sold")
+    equal(3, lot.sold)
+    equal(450 + 2 * 480, lot.proceeds)
+    equal(nil, lot.listings[7])
+    equal(1, lot.listings[8].quantity, "a live auction is untouched")
+    equal(0, NS.FlipEnded(lot))
+    SlashCmdList.AHGOLD("sold")
+    equal(true, (messages[#messages] or ""):find("select a Backlog lot", 1, true) ~= nil, "nothing left to settle")
+    equal(3, lot.sold)
+    AHGoldDB.flipBooks = nil
+end)
+
+check("A posted listing is saved before the game confirms its item, and a foreign auction is dropped", function()
+    local lot = {id=101, name="Turtle Scale", quantity=5, total=1500, target=500, listings={}, bought=0, house="Horde"}
+    AHGoldDB.flipBooks = {[UnitGUID("player")]={ lot }}
+    Enum.AuctionStatus = {Sold=1}
+    C_AuctionHouse.HasFullOwnedAuctionResults = function() return true end
+    C_AuctionHouse.GetAuctionInfoByID = function() return nil end
+    NS.SetFlipSellLot(lot)
+    hooks.PostCommodity({bag=0, slot=1}, 3, 2, 500)
+    events.AUCTION_HOUSE_AUCTION_CREATED(8001)
+    -- A reload here keeps the record: it lives in the saved lot, not in session memory.
+    equal(2, lot.listings[8001].quantity)
+    equal(true, lot.listings[8001].unverified)
+    equal(3, NS.FlipUnlisted(lot))
+    C_AuctionHouse.GetOwnedAuctions = function() return {{auctionID=8001, itemKey={itemID=101}, quantity=2}} end
+    events.OWNED_AUCTIONS_UPDATED()
+    equal(nil, lot.listings[8001].unverified, "confirmed by the owned auctions")
+    NS.SetFlipSellLot(lot)
+    hooks.PostCommodity({bag=0, slot=1}, 3, 1, 500)
+    events.AUCTION_HOUSE_AUCTION_CREATED(8002)
+    C_AuctionHouse.GetOwnedAuctions = function()
+        return {{auctionID=8001, itemKey={itemID=101}, quantity=2}, {auctionID=8002, itemKey={itemID=999}, quantity=1}}
+    end
+    events.OWNED_AUCTIONS_UPDATED()
+    equal(nil, lot.listings[8002], "an auction of another item is not this lot's")
+    equal(3, NS.FlipUnlisted(lot))
+    AHGoldDB.flipBooks = nil
+end)
+
+check("A plan never exceeds the stock a scan saw, and a rejected search does not rank first", function()
+    local clock = 2000000
+    GetTime = function() return clock end
+    GetMoney = function() return 200000 end
+    NS.Safe = function(v) return v end
+    NS.Data = function() return { flips = { flipRow(1, "One unit left", 400), flipRow(2, "Plenty", 410) } } end
+    NS.AuctionatorScanned({ { itemKey = { itemID = 1 }, minPrice = 300, totalQuantity = 1 },
+                            { itemKey = { itemID = 2 }, minPrice = 310, totalQuantity = 40 } })
+    local rows = NS.Tabs.Flip()
+    equal(2, rows[1].itemID, "nine units of the second good beat one unit of the first")
+    equal(true, rows[2].tip:find("Scan estimate: up to 1 units", 1, true) ~= nil, rows[2].tip)
+    -- A searched good whose live price is above the ceiling stays visible but ranks below a buyable one.
+    NS.Data = function() return { flips = { flipRow(1, "Looked cheap", 300), flipRow(2, "Still fine", 410) } } end
+    NS.AuctionatorScanned({})
+    clock = clock + 4000
+    AuctionHouseFrameDisplayMode = { Buy = "Buy" }
+    AuctionHouseFrame.SetDisplayMode = function() end
+    AuctionHouseFrame.SetSearchText = function() end
+    AuctionHouseFrame.SearchBar = { StartSearch = function() end }
+    equal(1, NS.Tabs.Flip()[1].itemID, "by snapshot price it ranks first")
+    NS.Tabs.Flip()[1].action()
+    C_AuctionHouse.GetBrowseResults = function() return { { itemKey = { itemID = 1 }, minPrice = 480 } } end
+    events.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
+    rows = NS.Tabs.Flip()
+    equal(2, rows[1].itemID, "the live price is above the ceiling, so the other good leads")
+    equal(true, rows[2].left:find("DON", 1, true) ~= nil)
+    NS.ClearFlipSearch()
+    NS.Data = function() return nil end
+end)
+
+check("/ahg backlog asks the game for the current owned auctions", function()
+    local queries = 0
+    C_AuctionHouse.QueryOwnedAuctions = function() queries = queries + 1 end
+    SlashCmdList.AHGOLD("backlog")
+    equal(1, queries)
+    SlashCmdList.AHGOLD("flip")
+    equal(1, queries)
+    C_AuctionHouse.QueryOwnedAuctions = nil
+end)
+
+check("Only a completed Auctionator scan refreshes the Flip prices", function()
+    local listener, events, updates = nil, nil, 0
+    Auctionator = {
+        API = { v1 = { RegisterForDBUpdate = function() updates = updates + 1 end,
+                       GetAuctionPriceByItemID = function() return 1 end, GetAuctionAgeByItemID = function() return 0 end } },
+        IncrementalScan = { Events = { ScanComplete = "scan_complete", PricesProcessed = "prices_processed" } },
+        EventBus = { Register = function(_, l, e) listener, events = l, e end },
+    }
+    C_Timer = { After = function(_, callback) callback() end }
+    local clock = 500000
+    GetTime = function() return clock end
+    GetMoney = function() return 200000 end
+    NS.Data = function() return { flips = { flipRow(3, "Scan bargain", 470) } } end
+    SlashCmdList.AHGOLD("flip")
+    equal("scan_complete", events and events[1], "listens for the completed scan only")
+    equal(1, #events)
+    equal(0, #NS.Tabs.Flip(), "the cached Auctionator price alone lists nothing")
+    listener:ReceiveEvent("scan_complete", { { itemKey = { itemID = 3 }, minPrice = 300, totalQuantity = 4 } })
+    equal(3, NS.Tabs.Flip()[1].itemID)
+    Auctionator = nil
+    NS.Data = function() return nil end
+end)
+
+check("Backlog reports realised profit from recorded sale prices", function()
+    AHGoldDB.flipBooks = {[UnitGUID("player")]={ {id=101, name="Turtle Scale", quantity=4, total=1200, target=500, sold=2, proceeds=900, listings={}, bought=0} }}
+    local _, header = NS.Tabs.Backlog()
+    equal(true, header:find("Sold 2 units for 255", 1, true) ~= nil, header)
+    equal(true, header:find("600", 1, true) ~= nil, header)
+end)
+
+if failures > 0 then
+    print(failures .. " test(s) failed")
+    os.exit(1)
+end
+print("all Sell tests passed")
