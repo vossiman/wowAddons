@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: |cffffd700AH|rGold
-## Notes: Auction prices, one-click posting, farm spots by gold per hour and recipe profits, fed by ahgold.py export. /ahg to open.
+## Notes: Flip goods priced under their ceiling, track purchases and post with one click, fed by ahgold.py export. /ahg to open.
 ## Author: vossi
 ## Version: 0.1.0
 ## OptionalDeps: AHGoldData, Auctionator

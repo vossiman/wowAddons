@@ -150,6 +150,33 @@ end
 
 local searchedItem, searchedName, browseReady, bookReady, browseFailed
 
+-- Auctionator reports a finished scan through its database callback. Its prices count as live for 30 minutes.
+local SCAN_FRESH_SECONDS = 1800
+local scanStamp
+
+function NS.AuctionatorScanned()
+    scanStamp = GetTime()
+end
+
+local function scanMinutes()
+    if not scanStamp or GetTime() - scanStamp > SCAN_FRESH_SECONDS then return nil end
+    return math.floor((GetTime() - scanStamp) / 60)
+end
+
+local function scanPrice(id)
+    local api = Auctionator and Auctionator.API and Auctionator.API.v1
+    if not api or not api.GetAuctionPriceByItemID or not api.GetAuctionAgeByItemID then return nil end
+    -- Age 0 means the scan saw the item today. A sold-out item keeps an older age and is ignored.
+    if api.GetAuctionAgeByItemID("AHGold", id) ~= 0 then return nil end
+    local price = api.GetAuctionPriceByItemID("AHGold", id)
+    return price and price > 0 and price or nil
+end
+
+-- One item gets a quarter of the wallet while it holds under 100g, a tenth above.
+local function goldShare(wallet)
+    return math.floor(wallet / (wallet < 1000000 and 4 or 10))
+end
+
 function NS.FlipBookUpdated(id)
     if id == searchedItem then bookReady = true end
 end
@@ -215,17 +242,20 @@ local function forecastLine(f, first, horizon, quantity, spend)
     return text
 end
 
-local function flipPlan(f, price, live, available, quotedTotal, quotedQty)
+local function flipPlan(f, price, live, available, quotedTotal, quotedQty, scanned)
     if not f[19] then return "Refresh the export for wallet sizing and forecasts." end
     local wallet = GetMoney and NS.Safe(GetMoney())
     if not wallet then return "Wallet unavailable." end
     -- Size one position conservatively; the browse total spans multiple price tiers.
-    local limit = math.floor(wallet / 10)
+    local limit = goldShare(wallet)
     local liquidity = math.floor(f[8] / 100)
-    local quantity = math.min(math.floor(limit / price), liquidity, f[11] or 0, available or math.huge)
+    -- The exported depth counts stock near the snapshot ask, so it only caps a snapshot-priced plan.
+    local depth = (live or scanned) and math.huge or (f[11] or 0)
+    local quantity = math.min(math.floor(limit / price), liquidity, depth, available or math.huge)
     if price > f[5] then quantity = 0 end
     local spend = quantity * price
-    local description = live and "Est. at lowest ask: up to" or "Snapshot estimate: up to"
+    local description = live and "Est. at lowest ask: up to"
+        or (scanned and "Scan estimate: up to" or "Snapshot estimate: up to")
     if quotedTotal and quotedQty and quotedQty > 0 then
         quantity, spend = quotedQty, quotedTotal
         description = "Quoted order:"
@@ -240,8 +270,12 @@ end
 function NS.Tabs.Flip()
     local data, rows = NS.Data(), {}
     if not data or not data.flips then return rows, "Export updated flip data, then /reload." end
-    local age = NS.DataAgeMinutes()
-    if not age or age > 90 then return rows, "Prices are stale. Refresh auction data, then /reload." end
+    local age, scanAge = NS.DataAgeMinutes(), scanMinutes()
+    if not age or age > 1440 then return rows, "Price levels are over a day old. Refresh auction data, then /reload." end
+    if age > 90 and not scanAge then
+        return rows, "Prices are stale. Click Auctionator Scan for live prices, or refresh auction data and /reload."
+    end
+    local wallet = GetMoney and NS.Safe(GetMoney()) or 0
     local liveAsk, liveHeader, livePlan, available
     local ah = AuctionHouseFrame
     local box = ah and ah.SearchBar and ah.SearchBar.SearchBox
@@ -265,15 +299,21 @@ function NS.Tabs.Flip()
     end
     for _, f in ipairs(data.flips) do
         local id, name, ask, low, ceiling, target, median, volume, hits, samples = unpack(f)
-        local discount = math.floor((1 - ask / median) * 100 + 0.5)
-        local label = string.format("%s  |cffaaaaaa%d%% off (snapshot)|r", name, discount)
+        local scanned = scanAge and scanPrice(id) or nil
+        local price = scanned or (age <= 90 and ask) or nil
+        -- The export covers every liquid good. Only goods priced at or below their ceiling earn a row.
+        if searchedItem == id or (price and price <= ceiling) then
+        price = price or ask
+        local discount = math.floor((1 - price / median) * 100 + 0.5)
+        local label = string.format("%s  |cffaaaaaa%d%% off (%s)|r", name, discount, scanned and "scan" or "snapshot")
         local range = low == ceiling and ("Max " .. NS.Money(ceiling))
             or ("Buy " .. NS.Money(low) .. " – " .. NS.Money(ceiling))
         local quote, orderQty, orderVerdict
         if searchedItem == id and not browseFailed then quote, orderQty, orderVerdict = NS.FlipQuote(id) end
         local quotedAsk = quote and orderQty and orderQty > 0 and quote / orderQty
         local isLive = searchedItem == id and (quotedAsk or liveAsk) ~= nil
-        local plan = flipPlan(f, isLive and (quotedAsk or liveAsk) or ask, isLive, isLive and available or nil, quote, orderQty)
+        local plan = flipPlan(f, isLive and (quotedAsk or liveAsk) or price, isLive, isLive and available or nil,
+            quote, orderQty, scanned ~= nil)
         if searchedItem == id then
             if quotedAsk or liveAsk then
                 local price = quotedAsk or liveAsk
@@ -294,22 +334,33 @@ function NS.Tabs.Flip()
             end
         end
         rows[#rows + 1] = {
+            sort = math.min(goldShare(wallet), math.floor(volume / 100) * price) * (target * NS.CUT / price - 1),
             itemID = id, key = id, title = name, history = data.flipHistoryVersion == 2 and (data.flipHistory or {})[id], forecast = f,
             detailStatus = searchedItem == id and liveHeader or range,
             left = label,
             right = range,
             actionText = "Search",
             action = function() searchFlip(id, name, target, f, data.t) end,
-            tip = string.format("|cffffd270Market prices|r\nSnapshot ask: %s each\nBuy range: %s – %s (cheaper is fine)\nResale target: %s each\nMargin at ceiling after AH cut: %s each, before deposits\n7-day median ask: %s (%d hourly samples)\n%d units traded in 24h; ask at target or higher with sales in %d sampled hours.",
+            tip = (scanned and string.format("Auctionator scan: %s each, %d min ago\n", NS.Money(scanned), scanAge) or "")
+                .. string.format("|cffffd270Market prices|r\nSnapshot ask: %s each\nBuy range: %s – %s (cheaper is fine)\nResale target: %s each\nMargin at ceiling after AH cut: %s each, before deposits\n7-day median ask: %s (%d hourly samples)\n%d units traded in 24h; ask at target or higher with sales in %d sampled hours.",
                 NS.Money(ask), NS.Money(low), NS.Money(ceiling), NS.Money(target),
                 NS.Money(target * NS.CUT - ceiling), NS.Money(median), samples, volume, hits) .. "\n\n|cffffd270Trade plan|r\n" .. plan
-                .. "\nFrom snapshot time; range = middle 50%. Limits: 10% of gold, 1% of daily volume and near-price depth. Assumes all units fill at this price and resell; excludes lost deposits.",
+                .. "\nFrom snapshot time; range = middle 50%. Limits: a quarter of your gold under 100g (a tenth above), 1% of daily volume and near-price depth. Assumes all units fill at this price and resell; excludes lost deposits.",
         }
+        end
     end
+    -- Rank by the gold one position can make, so the best use of the wallet is on top.
+    table.sort(rows, function(a, b)
+        if a.sort ~= b.sort then return a.sort > b.sort end
+        return a.itemID < b.itemID
+    end)
     if liveHeader then return rows, liveHeader, livePlan end
-    local header = #rows > 0 and "Select an item, then Search for live auctions." or "No qualifying flips in the sampled items."
+    local header = #rows > 0 and "Select an item, then Search for live auctions."
+        or "Nothing is at or below its ceiling right now."
     if (data.flipMisses or 0) > 0 then header = header .. " Some histories unavailable." end
-    return rows, string.format("%s  Snapshot: %d min old.", header, age)
+    local source = scanAge and string.format("Auctionator scan: %d min old.", scanAge)
+        or string.format("Snapshot: %d min old. Scan for live prices.", age)
+    return rows, string.format("%d of %d tracked goods at or below ceiling. %s  %s", #rows, #data.flips, header, source)
 end
 
 local function prepareResale(lot)
@@ -379,5 +430,15 @@ function NS.Tabs.Backlog()
             action = (remaining + ended) > 0 and function() prepareResale(lot) end or nil,
         }
     end
-    return rows, "Purchase lots • List opens a resale draft. Check quantity and price, then post."
+    local realised, units, invested = 0, 0, 0
+    for _, lot in ipairs(book) do
+        local sold = lot.sold or 0
+        if lot.total then
+            local cost = lot.total / lot.quantity
+            realised = realised + (lot.proceeds or sold * (lot.target or 0)) * NS.CUT - sold * cost
+            units, invested = units + sold, invested + (lot.quantity - sold) * cost
+        end
+    end
+    return rows, string.format("Sold %d units for %s profit after the cut. %s still invested. List opens a resale draft: check it, then post.",
+        units, NS.Money(realised), NS.Money(invested))
 end

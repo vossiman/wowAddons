@@ -155,6 +155,7 @@ local events, hooks = {}, {}
 NS.On = function(event, fn) events[event] = fn end
 UnitGUID = function() return "bank-alt" end
 time, date = os.time, os.date
+GetTime = os.clock
 for _, method in ipairs({"SendBrowseQuery", "StartCommoditiesPurchase", "ConfirmCommoditiesPurchase", "CancelCommoditiesPurchase", "ConfirmPostCommodity"}) do
     C_AuctionHouse[method] = noop
 end
@@ -302,7 +303,7 @@ check("Flip opens a live search for the clicked row", function()
     for _, quote in ipairs({ {421, "DON’T BUY"}, {420, "BUY"}, {355, "BUY"} }) do
         price = quote[1]
         local rows, header, plan = NS.Tabs.Flip()
-        local units = price <= 420 and 2 or 0
+        local units = price <= 420 and math.floor(2500 / price) or 0 -- a quarter of the 1g wallet
         equal(true, plan:find("Spend " .. units * price, 1, true) ~= nil)
         equal(true, plan:find("+24h:", 1, true) ~= nil)
         equal(true, rows[1].left:find(quote[2] .. "|r", 1, true) ~= nil)
@@ -416,6 +417,7 @@ check("Switching to a shorter list resets a clamped scrollbar", function()
         return result, prefix
     end
     local sell, farm = NS.Tabs.Sell, NS.Tabs.Farm
+    AHGoldDB.extras = true
     NS.Tabs.Sell = function() return list(90, "Sell ") end
     NS.Tabs.Farm = function() return list(30, "Farm ") end
     SlashCmdList.AHGOLD("sell")
@@ -427,6 +429,9 @@ check("Switching to a shorter list resets a clamped scrollbar", function()
     end
     equal("Farm 1", first)
     NS.Tabs.Sell, NS.Tabs.Farm = sell, farm
+    AHGoldDB.extras = false
+    SlashCmdList.AHGOLD("farm")
+    equal(true, (messages[#messages] or ""):find("parked", 1, true) ~= nil, "Farm stays parked without extras")
 end)
 
 check("Trader chart shows recorded prices and supported horizons, then clears on empty data", function()
@@ -479,6 +484,52 @@ check("Buy and Sell reuse Auctionator prices; only the scan button starts its sc
     Auctionator = nil
     SlashCmdList.AHGOLD("sell")
     equal("", cachedText())
+end)
+
+check("Flip lists only goods at or below their ceiling, and a fresh scan overrides the snapshot", function()
+    local clock, scanned = 100000, {} -- long after any scan an earlier test reported
+    GetTime = function() return clock end
+    GetMoney = function() return 200000 end
+    local function row(id, name, ask) return { id, name, ask, 350, 420, 500, 530, 900, 90, 168, 9, 8, 320, 400, 490, 8, 390, 500, 600, 0, 0 } end
+    NS.Data = function() return { flips = { row(1, "Cheap now", 400), row(2, "Dear now", 480), row(3, "Scan bargain", 470) } } end
+    Auctionator = {API={v1={
+        GetAuctionPriceByItemID=function(_, id) return scanned[id] end,
+        GetAuctionAgeByItemID=function(_, id) return scanned[id] and 0 or 3 end,
+    }}}
+    local rows, header = NS.Tabs.Flip()
+    equal(1, #rows, "snapshot rows")
+    equal(1, rows[1].itemID)
+    equal(true, header:find("1 of 3 tracked goods", 1, true) ~= nil)
+    equal(true, header:find("Scan for live prices", 1, true) ~= nil)
+    -- A scan finds item 3 cheaper than its snapshot and item 1 dearer. Item 2 was not seen, so it stays out.
+    scanned = { [1] = 450, [3] = 300 }
+    NS.AuctionatorScanned()
+    clock = clock + 120
+    rows, header = NS.Tabs.Flip()
+    equal(1, #rows, "scan rows")
+    equal(3, rows[1].itemID)
+    equal(true, rows[1].left:find("(scan)", 1, true) ~= nil)
+    equal(true, header:find("Auctionator scan: 2 min old", 1, true) ~= nil)
+    equal(true, rows[1].tip:find("Scan estimate: up to 9 units", 1, true) ~= nil, "a quarter of 20g, capped by 1% of volume")
+    -- Stale export levels still work with a fresh scan, and the scan expires after 30 minutes.
+    state.age = 200
+    equal(1, #NS.Tabs.Flip(), "fresh scan with a stale snapshot")
+    clock = clock + 1800
+    equal(0, #NS.Tabs.Flip(), "expired scan with a stale snapshot")
+    state.age = 10
+    rows = NS.Tabs.Flip()
+    equal(1, rows[1].itemID, "back to snapshot prices")
+    -- The best use of the wallet ranks first.
+    NS.Data = function() return { flips = { row(1, "Small edge", 415), row(2, "Big edge", 300) } } end
+    equal(2, NS.Tabs.Flip()[1].itemID)
+    Auctionator = nil
+end)
+
+check("Backlog reports realised profit from recorded sale prices", function()
+    AHGoldDB.flipBooks = {[UnitGUID("player")]={ {id=101, name="Turtle Scale", quantity=4, total=1200, target=500, sold=2, proceeds=900, listings={}, bought=0} }}
+    local _, header = NS.Tabs.Backlog()
+    equal(true, header:find("Sold 2 units for 255", 1, true) ~= nil, header)
+    equal(true, header:find("600", 1, true) ~= nil, header)
 end)
 
 if failures > 0 then

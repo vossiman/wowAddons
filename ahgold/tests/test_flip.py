@@ -23,7 +23,10 @@ class FlipTests(unittest.TestCase):
         charts = {}
         flips, misses = cli.flip_shortlist(rows, snapshot, lambda _: history, charts=charts)
         self.assertEqual(charts[4371], [400]*23 + [390])
-        self.assertEqual(([f[:10] for f in flips], misses), ([[4371, "Bronze Tube", 390, 400, 400, 500, 500, 800, 123, 168]], 0))
+        # A good priced above its ceiling stays in the export: a later scan in game may find it cheaper.
+        self.assertEqual(([f[:10] for f in flips], misses),
+                         ([[4371, "Bronze Tube", 390, 400, 400, 500, 500, 800, 123, 168],
+                           [1, "Bronze Tube", 401, 400, 400, 500, 500, 800, 123, 168]], 0))
         # A hole in the timestamped history stays at that hour; a future price cannot fill it.
         history["series"]["t"][4] = snapshot + 3600000
         cli.flip_shortlist(rows, snapshot, lambda _: history, charts=charts)
@@ -56,6 +59,47 @@ class FlipTests(unittest.TestCase):
                            (start + 6*hour + 15000, 300)])
         series = {"t": [t for t, _ in points], "ask": [p for _, p in points]}
         self.assertEqual(cli.flip_forecast(series, stamp, 100), [10, 80, 80, 80, 9, 100, 100, 100])
+
+    def test_hourly_store_fills_from_market_rows_and_serves_history_without_the_api(self):
+        import sqlite3
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE hour(house TEXT, id INTEGER, h INTEGER, ask INTEGER, sold INTEGER, depth INTEGER,"
+                   " PRIMARY KEY(house, id, h)) WITHOUT ROWID")
+        hour = cli.HOUR_MS
+        row = dict(id=7, name="Tin Bar", ask=450, commodity=True, vol24=800, depth5=40,
+                   s=[500] * 23 + [450], v=[3] * 24)
+        thin = dict(row, id=8, vol24=10)
+        for day in range(8, 0, -1):  # one fetch a day, each carrying 24 hourly points
+            snapshot = (1000 - (day - 1) * 24) * hour + 23 * 60000
+            cli.store_hours(db, "h", snapshot, [row, thin])
+        self.assertEqual(db.execute("SELECT COUNT(*), COUNT(DISTINCT id) FROM hour").fetchone(), (192, 1))
+        self.assertEqual(db.execute("SELECT ask, sold, depth FROM hour WHERE h = 1000").fetchone(), (450, 3, 40))
+        calls = []
+        original, cli.fetch = cli.fetch, lambda *a, **k: calls.append(a) or {"series": {"t": [], "ask": [], "sold": []}}
+        try:
+            history = cli.history_source(db, "h", snapshot, deadline=float("inf"))
+            flips, misses = cli.flip_shortlist([row], snapshot, history)
+            self.assertEqual((calls, misses, flips[0][:7]), ([], 0, [7, "Tin Bar", 450, 431, 431, 500, 500]))
+            history(99)  # an unknown item is backfilled from the API
+            self.assertEqual(len(calls), 1)
+            with self.assertRaises(TimeoutError):
+                cli.history_source(db, "h", snapshot, deadline=0)(98)
+        finally:
+            cli.fetch = original
+
+    def test_backtest_buys_at_the_ceiling_and_counts_a_sale_only_after_the_target_trades(self):
+        calm = [(h, 500, 10, 30) for h in range(200)]
+        dip = [(200, 400, 10, 30)]
+        recovery = [(h, 500, 10, 30) for h in range(201, 260)]
+        trades = cli.backtest_rule(calm + dip + recovery)
+        self.assertEqual([(t["h"], t["filled"], t["hours"], round(t["ret"], 4)) for t in trades],
+                         [(200, True, 1, round(500 * 0.95 / 400 - 1, 4))])
+        stuck = [(h, 380, 0, 30) for h in range(201, 260)]
+        unsold = cli.backtest_rule(calm + dip + stuck)[0]
+        self.assertEqual((unsold["filled"], round(unsold["ret"], 4)), (False, round(380 * 0.95 / 400 - 1, 4)))
+        self.assertEqual(cli.backtest_rule(calm + [(200, 440, 10, 30)] + recovery), [], "above the ceiling: no trade")
+        quiet = [(h, 500, 2, 30) for h in range(200)]
+        self.assertEqual(cli.backtest_rule(quiet + dip + recovery), [], "under 100 sold a day: no trade")
 
     def test_incomplete_history_is_skipped(self):
         row = dict(id=1, name="Test", ask=390, commodity=True, vol24=800, s=[500] * 24)

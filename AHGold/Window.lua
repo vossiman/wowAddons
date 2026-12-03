@@ -326,12 +326,20 @@ Refresh = function()
     if not subscribed and api and api.RegisterForDBUpdate then
         subscribed = true
         api.RegisterForDBUpdate("AHGold", function()
+            NS.AuctionatorScanned()
             -- Let all of Auctionator's database handlers finish this event first.
             C_Timer.After(0, function()
-                if win:IsShown() and (view == "Flip" or view == "Backlog" or view == "Sell") then drawDetails(chosen) end
+                if not win:IsShown() then return end
+                -- A finished scan changes which goods sit under their ceiling, so the Flip list is rebuilt.
+                if view == "Flip" then Refresh() elseif view == "Backlog" or view == "Sell" then drawDetails(chosen) end
             end)
         end)
     end
+    -- Farm and Craft are parked while the owner only flips: /ahg extras brings them back.
+    local extras = AHGoldDB and AHGoldDB.extras and true or false
+    if not extras and (current == "Craft" or current == "Farm") then current = "Flip" end
+    tabButtons.Craft:SetShown(extras)
+    tabButtons.Farm:SetShown(extras)
     scan:SetShown(api ~= nil and (current == "Flip" or current == "Sell"))
     scan:SetEnabled(AuctionHouseFrame and AuctionHouseFrame:IsShown() or false)
     local previous = view
@@ -421,6 +429,13 @@ SlashCmdList["AHGOLD"] = function(msg)
     elseif cmd == "backlog" or cmd == "flip" then
         flipMode = cmd == "backlog" and "Backlog" or "Buy"
         open("Flip")
+    elseif cmd == "extras" then
+        AHGoldDB.extras = not AHGoldDB.extras
+        NS.Print(AHGoldDB.extras and "Farm and Craft tabs shown. They need data from: ahgold.py export --extras"
+            or "Farm and Craft tabs hidden")
+        Refresh()
+    elseif (cmd == "farm" or cmd == "craft") and not AHGoldDB.extras then
+        NS.Print("Farm and Craft are parked. /ahg extras turns them on.")
     elseif cmd == "sell" or cmd == "farm" or cmd == "craft" then
         open(cmd:sub(1, 1):upper() .. cmd:sub(2))
     elseif cmd == "reset" then

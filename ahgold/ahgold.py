@@ -20,10 +20,11 @@ from wowhead_fetch import atomic_json
 API = "https://auctionhouse.tk.gg/api"
 CUT = 0.95
 TZ = ZoneInfo("Europe/Vienna")
-MARKUPS = (0.08, 0.12, 0.16, 0.20, 0.25, 0.30, 0.40)
 ADDONS = Path.home() / "Games/battlenet/drive_c/Program Files (x86)/World of Warcraft/_forever_/Interface/AddOns"
 GATHER_SUBS = ("Herb", "Metal & Stone", "Leather", "Cloth", "Elemental", "Cooking")
 DAY_MS = 24 * 3600 * 1000
+HOUR_MS = 3600 * 1000
+FLIP_HOLD_HOURS = 48
 
 
 def data_dir():
@@ -57,7 +58,7 @@ def market(house, max_age_s=1800):
     for it in d["items"]:
         row = dict(zip(d["f"], it["o"]))
         row.update(id=it["id"], name=it["name"], cls=it.get("cls"), sub=it.get("sub"), lvl=it.get("lvl") or 0,
-                   commodity=it.get("nc") != 1, sell=it.get("sell") or 0, s=it.get("s"))
+                   commodity=it.get("nc") != 1, sell=it.get("sell") or 0, s=it.get("s"), v=it.get("v"))
         rows.append(row)
     return d["house"], rows
 
@@ -72,7 +73,8 @@ def week_change(row):
 
 def cmd_collect(args):
     house, rows = market(args.house, max_age_s=0)
-    db = sqlite3.connect(data_dir() / "ah.sqlite")
+    db = open_db()
+    store_hours(db, args.house, house["snapshot"], rows)
     db.execute("CREATE TABLE IF NOT EXISTS item(id INTEGER PRIMARY KEY, name TEXT, cls TEXT, sub TEXT, lvl INTEGER)")
     db.execute("CREATE TABLE IF NOT EXISTS snap(house TEXT, t INTEGER, id INTEGER, ask INTEGER, listed INTEGER,"
                " depth5 INTEGER, median INTEGER, vol24 INTEGER, value24 INTEGER, PRIMARY KEY(house, t, id)) WITHOUT ROWID")
@@ -89,76 +91,154 @@ def cmd_collect(args):
     print(f"snapshot {stamp}: {added} new rows, {snaps} snapshots stored in {data_dir() / 'ah.sqlite'}")
 
 
-def backtest(series, buy_hours):
-    """Buy at the evening lowest price, post once at a fixed markup for 24 hours, dump at market if unsold."""
-    pts = [(t, a, s or 0, d) for t, a, s, d in zip(series["t"], series["ask"], series["sold"], series["depth5"]) if a]
-    nights = {}
-    for i, (t, a, _, d) in enumerate(pts):
-        local = dt.datetime.fromtimestamp(t / 1000, TZ)
-        if local.hour in buy_hours:
-            key = (local - dt.timedelta(hours=12)).date()
-            nights.setdefault(key, []).append((i, a, d))
-    best = None
-    for markup in MARKUPS:
-        rets = []
-        for buys in nights.values():
-            last_i = buys[-1][0]
-            buy = statistics.mean(a for _, a, _ in buys) * 1.025
-            window = [p for p in pts[last_i + 1:] if p[0] - pts[last_i][0] <= DAY_MS]
-            if len(window) < 18:
-                continue
-            target = buy * (1 + markup)
-            if any(price >= target and sold > 0 for _, price, sold, _ in window):
-                rets.append(CUT * (1 + markup) - 1)
-            else:
-                rets.append(window[-1][1] * CUT / buy - 1)
-        if len(rets) >= 8 and (best is None or statistics.mean(rets) > best["mean"]):
-            best = dict(markup=markup, mean=statistics.mean(rets), wins=sum(r > 0 for r in rets), n=len(rets),
-                        worst=min(rets))
-    if best:
-        depths = [d for buys in nights.values() for _, _, d in buys if d]
-        best["depth"] = statistics.median(depths) if depths else 0
-        best["usual_buy"] = statistics.median(a for buys in list(nights.values())[-7:] for _, a, _ in buys)
-    return best
+def open_db():
+    db = sqlite3.connect(data_dir() / "ah.sqlite", timeout=30)
+    db.execute("CREATE TABLE IF NOT EXISTS hour(house TEXT, id INTEGER, h INTEGER, ask INTEGER, sold INTEGER,"
+               " depth INTEGER, PRIMARY KEY(house, id, h)) WITHOUT ROWID")
+    return db
+
+
+def flip_candidate(row):
+    """Liquid commodities only: gear prices by item ID ignore random suffixes."""
+    day = [p for p in row.get("s") or [] if p and p > 0]
+    return bool(row["commodity"] and (row.get("ask") or 0) > 0 and (row.get("vol24") or 0) >= 100
+                and len(day) >= 18 and statistics.median(day) >= 100)
+
+
+def store_hours(db, house, snapshot_ms, rows):
+    """Every market row carries its last 24 hourly asks and sales, so one fetch a day keeps the store gap-free."""
+    now = round(snapshot_ms / HOUR_MS)
+    points = []
+    for r in rows:
+        if not flip_candidate(r):
+            continue
+        sold = r.get("v") or []
+        for i, ask in enumerate(r["s"]):
+            if ask and ask > 0:
+                h = now - (len(r["s"]) - 1 - i)
+                points.append((house, r["id"], h, ask, sold[i] if i < len(sold) else None,
+                               r.get("depth5") if h == now else None))
+    db.executemany("INSERT INTO hour VALUES (?,?,?,?,?,?) ON CONFLICT(house, id, h) DO UPDATE SET ask = excluded.ask,"
+                   " sold = COALESCE(excluded.sold, sold), depth = COALESCE(excluded.depth, depth)", points)
+    db.execute("DELETE FROM hour WHERE house = ? AND h < ?", (house, now - 31 * 24))
+    return len(points)
+
+
+def local_series(db, house, item_id):
+    rows = db.execute("SELECT h, ask, sold, depth FROM hour WHERE house = ? AND id = ? ORDER BY h",
+                      (house, item_id)).fetchall()
+    return {"t": [r[0] * HOUR_MS for r in rows], "ask": [r[1] for r in rows], "sold": [r[2] for r in rows],
+            "depth5": [r[3] for r in rows]}
+
+
+def history_source(db, house, snapshot_ms, deadline):
+    """Serves hourly prices from the local store and backfills an item from the API once, while time allows."""
+    week_start = round(snapshot_ms / HOUR_MS) - 7 * 24
+
+    def history(item_id):
+        have = db.execute("SELECT COUNT(*) FROM hour WHERE house = ? AND id = ? AND h >= ?",
+                          (house, item_id, week_start)).fetchone()[0]
+        if have < 96:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("history backfill budget spent")
+            series = fetch(f"m/{house}/item/{item_id}?hours=720", 6 * 3600, timeout=8)["series"]
+            depth = series.get("depth5") or [None] * len(series["t"])
+            db.executemany("INSERT OR IGNORE INTO hour VALUES (?,?,?,?,?,?)",
+                           [(house, item_id, round(t / HOUR_MS), ask, sold, d)
+                            for t, ask, sold, d in zip(series["t"], series["ask"], series["sold"], depth)
+                            if ask and ask > 0])
+            db.commit()
+        return {"series": local_series(db, house, item_id)}
+    return history
+
+
+def flip_levels(hours, day):
+    """The one flip rule: typical price, resale target, buy ceiling, good-buy price and target support."""
+    prices = sorted(ask for ask, _ in hours)
+    typical = int(statistics.median(prices))
+    target = int(min(typical, statistics.median(day))) // 100 * 100  # AHGold lists commodities at whole silver.
+    ceiling = min(prices[len(prices) // 4], target * 95 // 110)
+    support = sum(ask >= target and (sold or 0) > 0 for ask, sold in hours)
+    return typical, target, ceiling, min(ceiling, prices[len(prices) // 10]), support
+
+
+def backtest_rule(points, hold_hours=FLIP_HOLD_HOURS):
+    """Replays the flip rule over one item's (hour, ask, sold, depth) rows, one open position at a time."""
+    trades, free_at = [], 0
+    for i, (h, ask, _, depth) in enumerate(points):
+        if h < free_at:
+            continue
+        week = [p for p in points[max(0, i - 168):i] if p[0] >= h - 168]
+        day = [p[1] for p in week if p[0] >= h - 24]
+        if len(week) < 96 or len(day) < 18:
+            continue
+        # The ceiling is at most 86.4% of the day median, so dearer hours cannot signal.
+        if statistics.median(day) < 100 or ask > statistics.median(day) * 0.87:
+            continue
+        if sum(p[2] or 0 for p in week if p[0] >= h - 24) < 100:
+            continue
+        _, target, ceiling, _, support = flip_levels([(p[1], p[2]) for p in week], day)
+        if ceiling <= 0 or ask > ceiling or support < len(week) / 5:
+            continue
+        ahead = [p for p in points[i + 1:i + 2 + hold_hours] if p[0] - h <= hold_hours]
+        if len(ahead) < hold_hours * 0.7:
+            continue
+        first = next((j for j, p in enumerate(ahead) if p[1] >= target), None)
+        filled = first is not None and sum(p[2] or 0 for p in ahead[first:]) > 0
+        held = ahead[first][0] - h if filled else hold_hours
+        trades.append(dict(h=h, filled=filled, hours=held, stake=(depth or 0) * ask,
+                           ret=(target if filled else ahead[-1][1]) * CUT / ask - 1))
+        free_at = h + held + 1
+    return trades
+
+
+def cmd_backtest(args):
+    db = open_db()
+    trades = []
+    for (item_id,) in db.execute("SELECT DISTINCT id FROM hour WHERE house = ?", (args.house,)).fetchall():
+        trades += backtest_rule(db.execute("SELECT h, ask, sold, depth FROM hour WHERE house = ? AND id = ? ORDER BY h",
+                                           (args.house, item_id)).fetchall(), args.hold)
+    if not trades:
+        print("No signals. The hourly store needs at least a week of prices: run export a few times first.")
+        return
+    days = max((max(t["h"] for t in trades) - min(t["h"] for t in trades)) / 24, 1)
+    print(f"Flip rule replayed over {days:.1f} days, hold up to {args.hold}h, buy at the lowest listing.")
+    print("A sale is assumed once the lowest price reaches the target and units sold afterwards. Unsold stock exits at market.\n")
+    for label, group in (("all signals", trades),
+                         ("at least 5g of stock near the price", [t for t in trades if t["stake"] >= 50000]),
+                         ("stock near the price unknown", [t for t in trades if not t["stake"]])):
+        if group:
+            rets = [t["ret"] for t in group]
+            print(f"{label:38} {len(group):5} trades  {len(group) / days:5.1f}/day  sold {100 * sum(t['filled'] for t in group) / len(group):3.0f}%"
+                  f"  mean {100 * statistics.mean(rets):+6.1f}%  median {100 * statistics.median(rets):+6.1f}%"
+                  f"  losers {100 * sum(r < 0 for r in rets) / len(rets):3.0f}%  median hold {statistics.median(t['hours'] for t in group):.0f}h")
+
+
+def gold_share(copper):
+    """Share of the wallet for one item: a quarter while the bankroll is under 100g, a tenth above."""
+    return copper / (4 if copper < 1000000 else 10)
 
 
 def cmd_flips(args):
-    bankroll = args.gold * 10000
-    slot = bankroll / args.slots
-    _, rows = market(args.house)
-    cands = [r for r in rows if r["commodity"] and r["ask"] and (r["value24"] or 0) >= args.min_traded * 10000
-             and r["ask"] * 5 <= slot]
-    cands.sort(key=lambda r: -r["value24"])
-    results = []
-    for r in cands[:args.scan]:
-        hist = fetch(f"m/{args.house}/item/{r['id']}?hours=720", 6 * 3600)
-        bt = backtest(hist["series"], set(args.buy_hours))
-        if not bt or bt["mean"] < 0.05 or bt["wins"] / bt["n"] < 0.6:
-            continue
-        capacity = bt["depth"] * r["ask"] * 0.25
-        bt.update(row=r, stake=min(slot, capacity))
-        results.append(bt)
-    for b in results:
-        b["dear"] = b["row"]["ask"] > b["usual_buy"] * 1.1
-    results.sort(key=lambda b: (b["dear"], -b["mean"] * b["stake"]))
-    print(f"Bankroll {args.gold}g in {args.slots} slots, buy hours {sorted(args.buy_hours)} (Vienna time), "
-          f"{len(cands[:args.scan])} items tested, {len(results)} passed.")
-    print("Rule: buy near the lowest price, post once for 24h at the post price, dump at market if unsold.\n")
-    print(f"{'item':28} {'now':>8} {'buy below':>9} {'units':>6} {'post at':>8} {'markup':>6} {'avg net':>7} "
-          f"{'wins':>6} {'worst':>6} {'exp. profit':>11}")
-    left, total = bankroll, 0
-    for b in results[:args.top]:
-        r = b["row"]
-        stake = 0 if b["dear"] else min(b["stake"], max(left, 0))
-        units = int(stake // (r["ask"] * 1.025))
-        profit = units * r["ask"] * 1.025 * b["mean"]
-        left -= units * r["ask"] * 1.025
-        total += profit
-        flag = " (dear tonight, skip)" if b["dear"] else ""
-        print(f"{r['name'][:28]:28} {gold(r['ask']):>8} {gold(b['usual_buy'] * 1.1):>9} {units:>6} "
-              f"{gold(r['ask'] * 1.025 * (1 + b['markup'])):>8} {b['markup'] * 100:>5.0f}% {b['mean'] * 100:>6.1f}% "
-              f"{b['wins']:>3}/{b['n']:<2} {b['worst'] * 100:>5.0f}% {gold(profit):>11}{flag}")
-    print(f"\nExpected profit if history repeats: {gold(total)} on {gold(bankroll - left)} deployed.")
+    house, rows = market(args.house)
+    db = open_db()
+    store_hours(db, args.house, house["snapshot"], rows)
+    db.commit()
+    flips, missed = flip_shortlist(rows, house["snapshot"],
+                                   history_source(db, args.house, house["snapshot"], time.monotonic() + 90))
+    slot = gold_share(args.gold * 10000)
+    buys = []
+    for f in flips:
+        item, name, ask, _, ceiling, target, _, volume = f[:8]
+        units = int(min(slot // ask, volume // 100, f[10]))
+        if ask <= ceiling and units > 0:
+            buys.append((units * (target * CUT - ask), name, ask, ceiling, target, units))
+    stamp = dt.datetime.fromtimestamp(house["snapshot"] / 1000, TZ).strftime("%H:%M")
+    print(f"{len(buys)} of {len(flips)} tracked goods were at or below their ceiling at {stamp}"
+          f"{f' ({missed} without history yet)' if missed else ''}. Up to {gold(slot)} per item.\n")
+    print(f"{'item':28} {'now':>8} {'buy up to':>9} {'sell at':>8} {'units':>6} {'profit if sold':>14}")
+    for profit, name, ask, ceiling, target, units in sorted(buys, reverse=True)[:args.top]:
+        print(f"{name[:28]:28} {gold(ask):>8} {gold(ceiling):>9} {gold(target):>8} {units:>6} {gold(profit):>14}")
 
 
 def cmd_gather(args):
@@ -261,20 +341,11 @@ def flip_forecast(series, snapshot_ms, current_ask):
 
 
 def flip_shortlist(rows, snapshot_ms, history, *, charts=None):
-    """Compare liquid, discounted commodities with the preceding week's hourly asks."""
-    candidates = []
-    for row in rows:
-        day = [price for price in row.get("s") or [] if price and price > 0]
-        if (row["commodity"] and (row.get("ask") or 0) > 0 and (row.get("vol24") or 0) >= 100
-                and len(day) >= 18 and statistics.median(day) >= 100 and row["ask"] <= statistics.median(day) * 0.92):
-            candidates.append(row)
+    """Price levels for every liquid commodity. The game lists the ones priced at or below their ceiling."""
     flips, missed = [], 0
-    shortlist = sorted(candidates, key=lambda r: (-(r.get("value24") or r["vol24"] * r["ask"]), r["id"]))[:50]
-    deadline = time.monotonic() + 90
-    for index, row in enumerate(shortlist):
-        if time.monotonic() >= deadline:
-            missed += len(shortlist) - index
-            break
+    candidates = sorted((r for r in rows if flip_candidate(r)),
+                        key=lambda r: (-(r.get("value24") or r["vol24"] * r["ask"]), r["id"]))
+    for row in candidates:
         try:
             series = history(row["id"])["series"]
             hours = [(ask, sold or 0) for t, ask, sold in zip(series["t"], series["ask"], series["sold"])
@@ -284,15 +355,9 @@ def flip_shortlist(rows, snapshot_ms, history, *, charts=None):
             continue
         if len(hours) < 96:
             continue
-        prices = sorted(ask for ask, _ in hours)
-        typical = int(statistics.median(prices))
-        recent = statistics.median(p for p in row["s"] if p and p > 0)
-        target = int(min(typical, recent)) // 100 * 100  # AHGold lists commodities at whole silver.
-        ceiling = min(prices[len(prices) // 4], target * 95 // 110)
-        support = sum(ask >= target and sold > 0 for ask, sold in hours)
-        if row["ask"] > ceiling or support < len(hours) / 5:
+        typical, target, ceiling, lower, support = flip_levels(hours, [p for p in row["s"] if p and p > 0])
+        if ceiling <= 0 or support < len(hours) / 5:
             continue
-        lower = min(ceiling, prices[len(prices) // 10])
         aligned = hourly_prices(series, snapshot_ms)
         if charts is not None:
             charts[row["id"]] = [aligned.get(i, 0) for i in range(23, 0, -1)] + [row["ask"]]
@@ -304,26 +369,33 @@ def flip_shortlist(rows, snapshot_ms, history, *, charts=None):
 
 
 def cmd_export(args):
-    import dropdb
     import export
-    drops_path, skills_path = data_dir() / "drops.json", data_dir() / "recipe_skill.json"
-    drops = json.loads(drops_path.read_text()) if drops_path.exists() else dropdb.build(data_dir())
-    zone_path = data_dir() / "src" / "pf_zones.lua"
-    if zone_path.exists() and any(not m.get("zone_id") for m in drops["mobs"]):
-        ids = {name: zone_id for zone_id, name in dropdb.read_zones(zone_path).items()}
-        for mob in drops["mobs"]:
-            if not mob.get("zone_id"):
-                mob["zone_id"] = ids.get(mob["zone"].replace("\\'", "'"), 0)
-    skills = json.loads(skills_path.read_text()) if skills_path.exists() else {}
+    drops, recipes, skills = {"mobs": [], "items": {}}, {"recipes": [], "vendor": {}}, {}
+    if args.extras:
+        import dropdb
+        drops_path, skills_path = data_dir() / "drops.json", data_dir() / "recipe_skill.json"
+        drops = json.loads(drops_path.read_text()) if drops_path.exists() else dropdb.build(data_dir())
+        zone_path = data_dir() / "src" / "pf_zones.lua"
+        if zone_path.exists() and any(not m.get("zone_id") for m in drops["mobs"]):
+            ids = {name: zone_id for zone_id, name in dropdb.read_zones(zone_path).items()}
+            for mob in drops["mobs"]:
+                if not mob.get("zone_id"):
+                    mob["zone_id"] = ids.get(mob["zone"].replace("\\'", "'"), 0)
+        skills = json.loads(skills_path.read_text()) if skills_path.exists() else {}
+        recipes = fetch("recipes", 24 * 3600)
     house, rows = market(args.house, max_age_s=1800)
     faction = "H" if house["faction"] == "horde" else "A"
+    db = open_db()
+    store_hours(db, args.house, house["snapshot"], rows)
+    db.commit()
     charts = {}
     flips, missed = flip_shortlist(rows, house["snapshot"],
-                                   lambda item: fetch(f"m/{args.house}/item/{item}?hours=720", 6 * 3600, timeout=8), charts=charts)
+                                   history_source(db, args.house, house["snapshot"], time.monotonic() + 90), charts=charts)
     target, prices, farms, crafts = export.write_addon(
-        Path(args.addons), args.house, house["snapshot"], rows, drops, fetch("recipes", 24 * 3600), skills,
+        Path(args.addons), args.house, house["snapshot"], rows, drops, recipes, skills,
         faction, args.kph, flips=flips, flip_misses=missed, charts=charts)
-    print(f"{prices} prices, {farms} farm spots, {crafts} recipes and {len(flips)} flips written to {target}")
+    print(f"{prices} prices and {len(flips)} flip goods ({missed} without history yet), "
+          f"{farms} farm spots, {crafts} recipes written to {target}")
 
 
 def main():
@@ -331,14 +403,13 @@ def main():
     ap.add_argument("--house", default="eu-2-113", help="market key, default EU PvP Horde")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("collect", help="store the current hourly snapshot in SQLite").set_defaults(fn=cmd_collect)
-    p = sub.add_parser("flips", help="overnight flip shortlist sized to a bankroll")
+    p = sub.add_parser("flips", help="goods at or below their buy ceiling at the last snapshot")
     p.add_argument("--gold", type=float, required=True)
-    p.add_argument("--slots", type=int, default=4, help="split the bankroll over this many items")
-    p.add_argument("--buy-hours", type=int, nargs="+", default=[22, 23, 0])
-    p.add_argument("--min-traded", type=float, default=300, help="minimum gold traded per day")
-    p.add_argument("--scan", type=int, default=150, help="how many candidates to backtest")
-    p.add_argument("--top", type=int, default=12)
+    p.add_argument("--top", type=int, default=20)
     p.set_defaults(fn=cmd_flips)
+    p = sub.add_parser("backtest", help="replay the flip rule over the local hourly price store")
+    p.add_argument("--hold", type=int, default=FLIP_HOLD_HOURS, help="hours before unsold stock exits at market")
+    p.set_defaults(fn=cmd_backtest)
     p = sub.add_parser("gather", help="what to farm at a given level")
     p.add_argument("--max-lvl", type=int, default=60)
     p.add_argument("--top", type=int, default=25)
@@ -356,9 +427,10 @@ def main():
     p = sub.add_parser("wowhead", help="import Forever recipe, item and NPC records")
     p.add_argument("--pages", type=Path, help="read saved pages by hostname/path, without remote Wowhead access")
     p.set_defaults(fn=cmd_wowhead)
-    p = sub.add_parser("export", help="write prices, farm spots and recipes into the AHGoldData addon")
+    p = sub.add_parser("export", help="write prices and flip levels into the AHGoldData addon")
     p.add_argument("--addons", default=os.environ.get("AHGOLD_ADDONS", str(ADDONS)))
     p.add_argument("--kph", type=int, default=80, help="kills per hour used to rank farm spots")
+    p.add_argument("--extras", action="store_true", help="also export the parked farm and recipe data")
     p.set_defaults(fn=cmd_export)
     args = ap.parse_args()
     args.fn(args)

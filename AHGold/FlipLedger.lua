@@ -211,6 +211,12 @@ end
 NS.On("AUCTION_CANCELED", returned)
 NS.On("AUCTION_HOUSE_AUCTIONS_EXPIRED", returned)
 
+-- Sales made before proceeds were recorded count at the lot's resale target.
+local function credit(lot, quantity, price)
+    lot.proceeds = (lot.proceeds or (lot.sold or 0) * (lot.target or 0)) + quantity * (price or lot.target or 0)
+    lot.sold = (lot.sold or 0) + quantity
+end
+
 function NS.CloseFlipLedger()
     selected, buying, sellLot, submission = nil, nil, nil, nil
 end
@@ -229,12 +235,12 @@ NS.On("OWNED_AUCTIONS_UPDATED", function()
         for id, listing in pairs(lot.listings) do
             local auction = owned[id]
             if auction and Enum.AuctionStatus and auction.status == Enum.AuctionStatus.Sold then
-                lot.sold = (lot.sold or 0) + listing.quantity
+                credit(lot, listing.quantity, listing.price)
                 lot.listings[id] = nil
             elseif auction and auction.quantity then
                 listing.ended = nil
                 local remaining = math.min(listing.quantity, auction.quantity)
-                lot.sold = (lot.sold or 0) + listing.quantity - remaining
+                credit(lot, listing.quantity - remaining, listing.price)
                 listing.quantity = remaining
             elseif time() - (listing.created or 0) >= 60 then
                 listing.ended = true -- Sold or returned while offline. Relist only from actual bags.
