@@ -68,20 +68,29 @@ class FlipTests(unittest.TestCase):
         hour = cli.HOUR_MS
         row = dict(id=7, name="Tin Bar", ask=450, commodity=True, vol24=800, depth5=40,
                    s=[500] * 23 + [450], v=[3] * 24)
-        thin = dict(row, id=8, vol24=10)
+        quiet = dict(row, id=8, vol24=10)  # too quiet to flip today, but its hours are kept for later
+        gear = dict(row, id=9, commodity=False)
         for day in range(8, 0, -1):  # one fetch a day, each carrying 24 hourly points
             snapshot = (1000 - (day - 1) * 24) * hour + 23 * 60000
-            cli.store_hours(db, "h", snapshot, [row, thin])
-        self.assertEqual(db.execute("SELECT COUNT(*), COUNT(DISTINCT id) FROM hour").fetchone(), (192, 1))
+            cli.store_hours(db, "h", snapshot, [row, quiet, gear])
+        self.assertEqual(db.execute("SELECT COUNT(*), COUNT(DISTINCT id) FROM hour").fetchone(), (384, 2))
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM hour WHERE id = 9").fetchone(), (0,))
         self.assertEqual(db.execute("SELECT ask, sold, depth FROM hour WHERE h = 1000").fetchone(), (450, 3, 40))
         calls = []
         original, cli.fetch = cli.fetch, lambda *a, **k: calls.append(a) or {"series": {"t": [], "ask": [], "sold": []}}
         try:
             history = cli.history_source(db, "h", snapshot, deadline=float("inf"))
-            flips, misses = cli.flip_shortlist([row], snapshot, history)
-            self.assertEqual((calls, misses, flips[0][:7]), ([], 0, [7, "Tin Bar", 450, 431, 431, 500, 500]))
+            flips, misses = cli.flip_shortlist([row, quiet, gear], snapshot, history)
+            self.assertEqual((calls, misses, [f[:7] for f in flips]), ([], 0, [[7, "Tin Bar", 450, 431, 431, 500, 500]]))
             history(99)  # an unknown item is backfilled from the API
             self.assertEqual(len(calls), 1)
+            # A backfill adds depth to hours that a market row stored without it, and keeps known values.
+            db.execute("INSERT INTO hour VALUES ('h', 50, 990, 500, NULL, NULL), ('h', 50, 991, 500, 4, 7)")
+            cli.fetch = lambda *a, **k: {"series": {"t": [990 * hour, 991 * hour, "bad"], "ask": [480, 480, 480],
+                                                    "sold": [2, 9, 1], "depth5": [30, 99, 1]}}
+            history(50)
+            self.assertEqual(db.execute("SELECT h, ask, sold, depth FROM hour WHERE id = 50 ORDER BY h").fetchall(),
+                             [(990, 500, 2, 30), (991, 500, 4, 7)])
             with self.assertRaises(TimeoutError):
                 cli.history_source(db, "h", snapshot, deadline=0)(98)
         finally:
@@ -91,15 +100,76 @@ class FlipTests(unittest.TestCase):
         calm = [(h, 500, 10, 30) for h in range(200)]
         dip = [(200, 400, 10, 30)]
         recovery = [(h, 500, 10, 30) for h in range(201, 260)]
-        trades = cli.backtest_rule(calm + dip + recovery)
+        trades, tested = cli.backtest_rule(calm + dip + recovery)
         self.assertEqual([(t["h"], t["filled"], t["hours"], round(t["ret"], 4)) for t in trades],
                          [(200, True, 1, round(500 * 0.95 / 400 - 1, 4))])
+        # Hours count as tested from the 96th stored hour until a full holding period no longer fits.
+        self.assertEqual((min(tested), max(tested)), (95, 259 - cli.FLIP_HOLD_HOURS))
         stuck = [(h, 380, 0, 30) for h in range(201, 260)]
-        unsold = cli.backtest_rule(calm + dip + stuck)[0]
+        unsold = cli.backtest_rule(calm + dip + stuck)[0][0]
         self.assertEqual((unsold["filled"], round(unsold["ret"], 4)), (False, round(380 * 0.95 / 400 - 1, 4)))
-        self.assertEqual(cli.backtest_rule(calm + [(200, 440, 10, 30)] + recovery), [], "above the ceiling: no trade")
+        # The target showing for an hour without a sale, then sales only at a lower price, is not a sale at the target.
+        tease = [(201, 500, 0, 30)] + [(h, 380, 5, 30) for h in range(202, 260)]
+        self.assertEqual(cli.backtest_rule(calm + dip + tease)[0][0]["filled"], False)
+        self.assertEqual(cli.backtest_rule(calm + [(200, 440, 10, 30)] + recovery)[0], [], "above the ceiling: no trade")
         quiet = [(h, 500, 2, 30) for h in range(200)]
-        self.assertEqual(cli.backtest_rule(quiet + dip + recovery), [], "under 100 sold a day: no trade")
+        self.assertEqual(cli.backtest_rule(quiet + dip + recovery)[0], [], "under 100 sold a day: no trade")
+        # A signal without a full holding period of later prices is left open, not settled early.
+        self.assertEqual(cli.backtest_rule(calm + dip + recovery[:30]), ([], set(range(95, 183))))
+        self.assertEqual(cli.positive_int("48"), 48)
+        self.assertRaises(Exception, cli.positive_int, "0")
+
+    def test_market_rows_are_typed_before_they_reach_the_lua_export(self):
+        def feed(items):
+            return {"house": {"snapshot": 5, "faction": "horde", "region": "eu"}, "f": ["ask", "vol24", "depth5"], "items": items}
+        good = {"id": 1, "name": "Tin Bar", "o": [450, 800.0, 40], "sell": 12, "s": [450, None], "v": [3, "x"], "q": "COMMON"}
+        odd = {"id": 2, "name": "Odd", "o": ["os.exit()", True, -4], "sell": "print(1)", "s": None, "v": None}
+        original = cli.fetch
+        try:
+            cli.fetch = lambda *a, **k: feed([good, odd] + [dict(good, id=n) for n in range(3, 43)])
+            house, rows = cli.market("h")
+            self.assertEqual((rows[0]["ask"], rows[0]["vol24"], rows[0]["sell"], rows[0]["s"], rows[0]["v"], rows[0]["q"]),
+                             (450, 800, 12, [450, None], [3, None], "COMMON"))
+            self.assertEqual((rows[1]["ask"], rows[1]["vol24"], rows[1]["depth5"], rows[1]["sell"]), (None, None, None, 0))
+            # A row without a usable id or name is dropped. Too many of them, or a bad house record, stops the export.
+            cli.fetch = lambda *a, **k: feed([good] * 30 + [dict(good, id="7; os.exit()")])
+            self.assertEqual(len(cli.market("h")[1]), 30)
+            for broken in (feed([good] * 5 + [dict(good, name=None)]), feed([]),
+                           dict(feed([good]), house={"snapshot": "now", "faction": "horde", "region": "eu"}),
+                           dict(feed([good]), house={"snapshot": 5, "faction": "horde", "region": 'eu"]=1'})):
+                cli.fetch = lambda *a, broken=broken, **k: broken
+                self.assertRaises(ValueError, cli.market, "h")
+        finally:
+            cli.fetch = original
+
+    def test_extras_choice_is_remembered_for_the_hourly_export(self):
+        import json
+        import os
+        from argparse import Namespace
+        from tempfile import TemporaryDirectory
+        saved = {name: getattr(cli, name) for name in ("fetch", "market")}
+        before = os.environ.get("AHGOLD_DATA")
+        with TemporaryDirectory() as tmp:
+            try:
+                os.environ["AHGOLD_DATA"] = tmp
+                Path(tmp, "drops.json").write_text('{"mobs": [], "items": {}}')
+                recipe_calls = []
+                cli.fetch = lambda path, *a, **k: recipe_calls.append(path) or {"recipes": [], "vendor": {}}
+                cli.market = lambda *a, **k: (dict(snapshot=5 * cli.HOUR_MS, faction="horde", region="eu", grp=1), [])
+                for choice, expected in ((None, 0), (True, 1), (None, 2), (False, 2), (None, 2)):
+                    cli.cmd_export(Namespace(house="h", addons=tmp, kph=80, extras=choice))
+                    self.assertEqual(len(recipe_calls), expected, f"extras={choice}")
+                self.assertEqual(json.loads(Path(tmp, "settings.json").read_text()), {"extras": False})
+                data = Path(tmp, "AHGoldData", "Data.lua").read_text()
+                for line in ('region = "eu",', 'faction = "Horde",', 'ruleset = "PvP",'):
+                    self.assertIn(line, data)
+            finally:
+                for name, value in saved.items():
+                    setattr(cli, name, value)
+                if before is None:
+                    os.environ.pop("AHGOLD_DATA", None)
+                else:
+                    os.environ["AHGOLD_DATA"] = before
 
     def test_incomplete_history_is_skipped(self):
         row = dict(id=1, name="Test", ask=390, commodity=True, vol24=800, s=[500] * 24)

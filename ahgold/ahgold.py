@@ -8,6 +8,7 @@ from http.client import HTTPException
 import math
 import json
 import os
+import re
 import sqlite3
 import statistics
 import time
@@ -52,15 +53,36 @@ def fetch(path, max_age_s, *, timeout=60):
     return parsed
 
 
+def whole(value):
+    """A non-negative whole number from the feed, or None. Booleans and text never pass."""
+    if type(value) is float and value.is_integer():
+        value = int(value)
+    return value if type(value) is int and value >= 0 else None
+
+
 def market(house, max_age_s=1800):
+    """Reads the market feed into typed rows. The export writes these values into Lua that the game executes."""
     d = fetch(f"m/{house}", max_age_s)
-    rows = []
+    record = d["house"]
+    if (not whole(record.get("snapshot")) or record.get("faction") not in ("horde", "alliance", "neutral")
+            or not re.fullmatch(r"[a-z]{2}", str(record.get("region")))):
+        raise ValueError("market feed: malformed house record")
+    rows, rejected = [], 0
     for it in d["items"]:
-        row = dict(zip(d["f"], it["o"]))
-        row.update(id=it["id"], name=it["name"], cls=it.get("cls"), sub=it.get("sub"), lvl=it.get("lvl") or 0,
-                   commodity=it.get("nc") != 1, sell=it.get("sell") or 0, s=it.get("s"), v=it.get("v"))
+        values = it.get("o")
+        hourly = [it.get("s"), it.get("v")]
+        if (not whole(it.get("id")) or type(it.get("name")) is not str or type(values) is not list
+                or any(h is not None and type(h) is not list for h in hourly)):
+            rejected += 1
+            continue
+        row = {key: whole(value) for key, value in zip(d["f"], values)}
+        row.update(id=it["id"], name=it["name"], cls=it.get("cls"), sub=it.get("sub"), lvl=whole(it.get("lvl")) or 0,
+                   commodity=it.get("nc") != 1, sell=whole(it.get("sell")) or 0, q=it.get("q"),
+                   s=hourly[0] and [whole(p) for p in hourly[0]], v=hourly[1] and [whole(p) for p in hourly[1]])
         rows.append(row)
-    return d["house"], rows
+    if not rows or rejected > len(d["items"]) / 20:
+        raise ValueError(f"market feed: {rejected} of {len(d['items'])} items malformed")
+    return record, rows
 
 
 def gold(copper):
@@ -110,7 +132,8 @@ def store_hours(db, house, snapshot_ms, rows):
     now = round(snapshot_ms / HOUR_MS)
     points = []
     for r in rows:
-        if not flip_candidate(r):
+        # Kept for every commodity: a good that is quiet today still needs these hours once it trades again.
+        if not r["commodity"] or not r.get("s"):
             continue
         sold = r.get("v") or []
         for i, ask in enumerate(r["s"]):
@@ -143,10 +166,12 @@ def history_source(db, house, snapshot_ms, deadline):
                 raise TimeoutError("history backfill budget spent")
             series = fetch(f"m/{house}/item/{item_id}?hours=720", 6 * 3600, timeout=8)["series"]
             depth = series.get("depth5") or [None] * len(series["t"])
-            db.executemany("INSERT OR IGNORE INTO hour VALUES (?,?,?,?,?,?)",
-                           [(house, item_id, round(t / HOUR_MS), ask, sold, d)
+            # Hours already stored from a market row lack depth. The item history supplies it.
+            db.executemany("INSERT INTO hour VALUES (?,?,?,?,?,?) ON CONFLICT(house, id, h) DO UPDATE SET"
+                           " sold = COALESCE(sold, excluded.sold), depth = COALESCE(depth, excluded.depth)",
+                           [(house, item_id, round(t / HOUR_MS), ask, whole(sold), whole(d))
                             for t, ask, sold, d in zip(series["t"], series["ask"], series["sold"], depth)
-                            if ask and ask > 0])
+                            if whole(t) and whole(ask)])
             db.commit()
         return {"series": local_series(db, house, item_id)}
     return history
@@ -163,47 +188,52 @@ def flip_levels(hours, day):
 
 
 def backtest_rule(points, hold_hours=FLIP_HOLD_HOURS):
-    """Replays the flip rule over one item's (hour, ask, sold, depth) rows, one open position at a time."""
-    trades, free_at = [], 0
+    """Replays the flip rule over one item's (hour, ask, sold, depth) rows, one open position at a time.
+
+    Returns the closed trades and the set of hours the rule was evaluated on."""
+    trades, tested, free_at = [], set(), 0
+    last = points[-1][0] if points else 0
     for i, (h, ask, _, depth) in enumerate(points):
-        if h < free_at:
+        # As in the export, the week and the day both end with the signal hour itself.
+        week = [p for p in points[max(0, i - 167):i + 1] if p[0] > h - 168]
+        day = [p for p in week if p[0] > h - 24]
+        # A position needs its whole holding period inside the stored history.
+        if len(week) < 96 or len(day) < 18 or h + hold_hours > last:
             continue
-        week = [p for p in points[max(0, i - 168):i] if p[0] >= h - 168]
-        day = [p[1] for p in week if p[0] >= h - 24]
-        if len(week) < 96 or len(day) < 18:
+        tested.add(h)
+        asks = [p[1] for p in day]
+        if h < free_at or statistics.median(asks) < 100 or sum(p[2] or 0 for p in day) < 100:
             continue
-        # The ceiling is at most 86.4% of the day median, so dearer hours cannot signal.
-        if statistics.median(day) < 100 or ask > statistics.median(day) * 0.87:
-            continue
-        if sum(p[2] or 0 for p in week if p[0] >= h - 24) < 100:
-            continue
-        _, target, ceiling, _, support = flip_levels([(p[1], p[2]) for p in week], day)
+        _, target, ceiling, _, support = flip_levels([(p[1], p[2]) for p in week], asks)
         if ceiling <= 0 or ask > ceiling or support < len(week) / 5:
             continue
-        ahead = [p for p in points[i + 1:i + 2 + hold_hours] if p[0] - h <= hold_hours]
-        if len(ahead) < hold_hours * 0.7:
-            continue
-        first = next((j for j, p in enumerate(ahead) if p[1] >= target), None)
-        filled = first is not None and sum(p[2] or 0 for p in ahead[first:]) > 0
-        held = ahead[first][0] - h if filled else hold_hours
-        trades.append(dict(h=h, filled=filled, hours=held, stake=(depth or 0) * ask,
-                           ret=(target if filled else ahead[-1][1]) * CUT / ask - 1))
+        ahead = [p for p in points[i + 1:i + 1 + hold_hours] if p[0] - h <= hold_hours]
+        # A sale needs units sold in the same hour the lowest price stood at or above the target.
+        sale = next((p for p in ahead if p[1] >= target and (p[2] or 0) > 0), None)
+        if not sale and (not ahead or ahead[-1][0] - h < hold_hours * 0.9):
+            continue  # the exit hour was not observed
+        held = sale[0] - h if sale else hold_hours
+        trades.append(dict(h=h, filled=sale is not None, hours=held, stake=(depth or 0) * ask,
+                           ret=(target if sale else ahead[-1][1]) * CUT / ask - 1))
         free_at = h + held + 1
-    return trades
+    return trades, tested
 
 
 def cmd_backtest(args):
     db = open_db()
-    trades = []
+    trades, tested = [], set()
     for (item_id,) in db.execute("SELECT DISTINCT id FROM hour WHERE house = ?", (args.house,)).fetchall():
-        trades += backtest_rule(db.execute("SELECT h, ask, sold, depth FROM hour WHERE house = ? AND id = ? ORDER BY h",
-                                           (args.house, item_id)).fetchall(), args.hold)
-    if not trades:
-        print("No signals. The hourly store needs at least a week of prices: run export a few times first.")
+        found, hours = backtest_rule(db.execute("SELECT h, ask, sold, depth FROM hour WHERE house = ? AND id = ? ORDER BY h",
+                                                (args.house, item_id)).fetchall(), args.hold)
+        trades += found
+        tested |= hours
+    if not tested:
+        print("Nothing to replay. The hourly store needs over a week of prices: run export a few times first.")
         return
-    days = max((max(t["h"] for t in trades) - min(t["h"] for t in trades)) / 24, 1)
-    print(f"Flip rule replayed over {days:.1f} days, hold up to {args.hold}h, buy at the lowest listing.")
-    print("A sale is assumed once the lowest price reaches the target and units sold afterwards. Unsold stock exits at market.\n")
+    days = len(tested) / 24
+    print(f"Flip rule replayed over {days:.1f} days of stored prices, hold up to {args.hold}h, buy at the lowest listing.")
+    print("A sale counts only in an hour where the lowest price stood at or above the target and units sold."
+          " Unsold stock exits at market.\n")
     for label, group in (("all signals", trades),
                          ("at least 5g of stock near the price", [t for t in trades if t["stake"] >= 50000]),
                          ("stock near the price unknown", [t for t in trades if not t["stake"]])):
@@ -212,6 +242,13 @@ def cmd_backtest(args):
             print(f"{label:38} {len(group):5} trades  {len(group) / days:5.1f}/day  sold {100 * sum(t['filled'] for t in group) / len(group):3.0f}%"
                   f"  mean {100 * statistics.mean(rets):+6.1f}%  median {100 * statistics.median(rets):+6.1f}%"
                   f"  losers {100 * sum(r < 0 for r in rets) / len(rets):3.0f}%  median hold {statistics.median(t['hours'] for t in group):.0f}h")
+
+
+def positive_int(text):
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
 
 
 def gold_share(copper):
@@ -370,8 +407,14 @@ def flip_shortlist(rows, snapshot_ms, history, *, charts=None):
 
 def cmd_export(args):
     import export
+    # The choice is remembered, so the hourly timer keeps exporting what the owner last asked for.
+    settings_path = data_dir() / "settings.json"
+    settings = json.loads(settings_path.read_text()) if settings_path.exists() else {}
+    if args.extras is not None and settings.get("extras") != args.extras:
+        settings["extras"] = args.extras
+        atomic_json(settings_path, settings)
     drops, recipes, skills = {"mobs": [], "items": {}}, {"recipes": [], "vendor": {}}, {}
-    if args.extras:
+    if settings.get("extras"):
         import dropdb
         drops_path, skills_path = data_dir() / "drops.json", data_dir() / "recipe_skill.json"
         drops = json.loads(drops_path.read_text()) if drops_path.exists() else dropdb.build(data_dir())
@@ -393,7 +436,9 @@ def cmd_export(args):
                                    history_source(db, args.house, house["snapshot"], time.monotonic() + 90), charts=charts)
     target, prices, farms, crafts = export.write_addon(
         Path(args.addons), args.house, house["snapshot"], rows, drops, recipes, skills,
-        faction, args.kph, flips=flips, flip_misses=missed, charts=charts)
+        faction, args.kph, flips=flips, flip_misses=missed, charts=charts,
+        identity=dict(region=house["region"], faction=house["faction"].capitalize(),
+                      ruleset={1: "PvP", 2: "PvE", 4: "RP", 5: "RPPvP"}.get(house.get("grp"), "")))
     print(f"{prices} prices and {len(flips)} flip goods ({missed} without history yet), "
           f"{farms} farm spots, {crafts} recipes written to {target}")
 
@@ -408,7 +453,7 @@ def main():
     p.add_argument("--top", type=int, default=20)
     p.set_defaults(fn=cmd_flips)
     p = sub.add_parser("backtest", help="replay the flip rule over the local hourly price store")
-    p.add_argument("--hold", type=int, default=FLIP_HOLD_HOURS, help="hours before unsold stock exits at market")
+    p.add_argument("--hold", type=positive_int, default=FLIP_HOLD_HOURS, help="hours before unsold stock exits at market")
     p.set_defaults(fn=cmd_backtest)
     p = sub.add_parser("gather", help="what to farm at a given level")
     p.add_argument("--max-lvl", type=int, default=60)
@@ -430,7 +475,8 @@ def main():
     p = sub.add_parser("export", help="write prices and flip levels into the AHGoldData addon")
     p.add_argument("--addons", default=os.environ.get("AHGOLD_ADDONS", str(ADDONS)))
     p.add_argument("--kph", type=int, default=80, help="kills per hour used to rank farm spots")
-    p.add_argument("--extras", action="store_true", help="also export the parked farm and recipe data")
+    p.add_argument("--extras", action=argparse.BooleanOptionalAction,
+                   help="export the parked farm and recipe data too; remembered until --no-extras")
     p.set_defaults(fn=cmd_export)
     args = ap.parse_args()
     args.fn(args)

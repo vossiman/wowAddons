@@ -17,6 +17,8 @@ end
 -- Must run straight from a button click: the game only accepts a post from a hardware event.
 local function postCommodity(entry, unitPrice)
     if not ahOpen() then return postFailed("open the auction house first", true) end
+    local mismatch = NS.MarketMismatch()
+    if mismatch then return postFailed("not posting: " .. mismatch, true) end
     if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
         return postFailed("the auction house is busy, click again in a moment", true)
     end
@@ -94,6 +96,8 @@ function NS.Tabs.Sell()
     local header = string.format("Bags %s after cut. Prices %s min old.", NS.Money(total), age or "?")
     if age and age > 90 then header = header .. " |cffff4040/reload for fresh prices.|r" end
     if not ahOpen() then header = header .. " Open the auction house to post." end
+    local mismatch = NS.MarketMismatch()
+    if mismatch then header = "|cffff4040Do not post from here: " .. mismatch .. ".|r " .. header end
     return rows, header
 end
 
@@ -150,12 +154,21 @@ end
 
 local searchedItem, searchedName, browseReady, bookReady, browseFailed
 
--- Auctionator reports a finished scan through its database callback. Its prices count as live for 30 minutes.
+-- Prices seen by Auctionator's last completed summary scan count as live for 30 minutes. Only goods that scan
+-- listed are kept, so a good that sold out since the export drops off the list.
 local SCAN_FRESH_SECONDS = 1800
-local scanStamp
+local scanStamp, scanSeen = nil, {}
 
-function NS.AuctionatorScanned()
-    scanStamp = GetTime()
+function NS.AuctionatorScanned(results)
+    local seen = {}
+    for _, result in ipairs(results or {}) do
+        local id = result.itemKey and result.itemKey.itemID
+        local price, quantity = result.minPrice, result.totalQuantity
+        if id and price and price > 0 and quantity and quantity > 0 and (not seen[id] or seen[id] > price) then
+            seen[id] = price
+        end
+    end
+    scanSeen, scanStamp = seen, GetTime()
 end
 
 local function scanMinutes()
@@ -163,18 +176,51 @@ local function scanMinutes()
     return math.floor((GetTime() - scanStamp) / 60)
 end
 
-local function scanPrice(id)
-    local api = Auctionator and Auctionator.API and Auctionator.API.v1
-    if not api or not api.GetAuctionPriceByItemID or not api.GetAuctionAgeByItemID then return nil end
-    -- Age 0 means the scan saw the item today. A sold-out item keeps an older age and is ignored.
-    if api.GetAuctionAgeByItemID("AHGold", id) ~= 0 then return nil end
-    local price = api.GetAuctionPriceByItemID("AHGold", id)
-    return price and price > 0 and price or nil
-end
-
 -- One item gets a quarter of the wallet while it holds under 100g, a tenth above.
 local function goldShare(wallet)
     return math.floor(wallet / (wallet < 1000000 and 4 or 10))
+end
+
+-- Units one position may hold. The exported depth counts stock near the snapshot ask, so it caps
+-- only a snapshot-priced plan.
+local function planQuantity(f, price, wallet, snapshotPriced, available)
+    if price > f[5] then return 0 end
+    return math.min(math.floor(goldShare(wallet) / price), math.floor(f[8] / 100),
+        snapshotPriced and (f[11] or 0) or math.huge, available or math.huge)
+end
+
+local REGIONS = { "us", "kr", "eu", "tw", "cn" }
+local NEUTRAL_AREAS = { 35, 976, 2255 } -- Booty Bay, Gadgetzan, Everlook
+
+local function atNeutralHouse()
+    local here = GetSubZoneText and GetSubZoneText()
+    if not here or here == "" then return false end
+    for _, area in ipairs(NEUTRAL_AREAS) do
+        if C_Map and C_Map.GetAreaInfo and C_Map.GetAreaInfo(area) == here then return true end
+    end
+    return false
+end
+
+-- The export prices one auction house. Returns why this character is not trading there, or nil when it is.
+function NS.MarketMismatch()
+    local data = NS.Data()
+    if not data or not data.faction then return nil end
+    local faction = UnitFactionGroup and UnitFactionGroup("player")
+    if atNeutralHouse() then faction = "Neutral" end
+    if faction and faction ~= data.faction then
+        return "prices are for the " .. data.faction .. " auction house, not this one"
+    end
+    local region = GetCurrentRegion and REGIONS[GetCurrentRegion()]
+    if region and data.region and region ~= data.region then
+        return "prices are for the " .. data.region:upper() .. " region"
+    end
+    local rules, kinds = C_GameRules and C_GameRules.IsGameRuleActive, Enum and Enum.GameRule
+    if rules and kinds and kinds.PvPRuleset and kinds.RPRuleset and data.ruleset and data.ruleset ~= "" then
+        local pvp, rp = rules(kinds.PvPRuleset), rules(kinds.RPRuleset)
+        local ruleset = pvp and rp and "RPPvP" or pvp and "PvP" or rp and "RP" or "PvE"
+        if ruleset ~= data.ruleset then return "prices are for " .. data.ruleset .. " realms, this one is " .. ruleset end
+    end
+    return nil
 end
 
 function NS.FlipBookUpdated(id)
@@ -247,12 +293,7 @@ local function flipPlan(f, price, live, available, quotedTotal, quotedQty, scann
     local wallet = GetMoney and NS.Safe(GetMoney())
     if not wallet then return "Wallet unavailable." end
     -- Size one position conservatively; the browse total spans multiple price tiers.
-    local limit = goldShare(wallet)
-    local liquidity = math.floor(f[8] / 100)
-    -- The exported depth counts stock near the snapshot ask, so it only caps a snapshot-priced plan.
-    local depth = (live or scanned) and math.huge or (f[11] or 0)
-    local quantity = math.min(math.floor(limit / price), liquidity, depth, available or math.huge)
-    if price > f[5] then quantity = 0 end
+    local quantity = planQuantity(f, price, wallet, not (live or scanned), available)
     local spend = quantity * price
     local description = live and "Est. at lowest ask: up to"
         or (scanned and "Scan estimate: up to" or "Snapshot estimate: up to")
@@ -270,6 +311,8 @@ end
 function NS.Tabs.Flip()
     local data, rows = NS.Data(), {}
     if not data or not data.flips then return rows, "Export updated flip data, then /reload." end
+    local mismatch = NS.MarketMismatch()
+    if mismatch then return rows, "No flips here: " .. mismatch .. "." end
     local age, scanAge = NS.DataAgeMinutes(), scanMinutes()
     if not age or age > 1440 then return rows, "Price levels are over a day old. Refresh auction data, then /reload." end
     if age > 90 and not scanAge then
@@ -299,8 +342,10 @@ function NS.Tabs.Flip()
     end
     for _, f in ipairs(data.flips) do
         local id, name, ask, low, ceiling, target, median, volume, hits, samples = unpack(f)
-        local scanned = scanAge and scanPrice(id) or nil
-        local price = scanned or (age <= 90 and ask) or nil
+        -- With a fresh scan only what that scan saw counts. The snapshot is the fallback when there is none.
+        local scanned = scanAge and scanSeen[id] or nil
+        local price = scanned
+        if not scanAge and age <= 90 then price = ask end
         -- The export covers every liquid good. Only goods priced at or below their ceiling earn a row.
         if searchedItem == id or (price and price <= ceiling) then
         price = price or ask
@@ -334,7 +379,7 @@ function NS.Tabs.Flip()
             end
         end
         rows[#rows + 1] = {
-            sort = math.min(goldShare(wallet), math.floor(volume / 100) * price) * (target * NS.CUT / price - 1),
+            sort = planQuantity(f, price, wallet, not scanned) * (target * NS.CUT - price),
             itemID = id, key = id, title = name, history = data.flipHistoryVersion == 2 and (data.flipHistory or {})[id], forecast = f,
             detailStatus = searchedItem == id and liveHeader or range,
             left = label,

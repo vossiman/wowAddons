@@ -4,15 +4,16 @@
 
 At the auction house, **Flip** (or `/ahg flip`) lists every tracked good that is priced at or below its buy ceiling, with the best use of your gold on top.
 
-- **Tracked goods:** every stackable good with at least 100 units sold a day and at least 96 hourly prices in the last week. Each export writes their price levels.
-- **Price used:** click **Auctionator Scan** and the list switches to Auctionator's scan prices for 30 minutes. Without a fresh scan it uses the hourly snapshot, which can be over an hour old.
-- **The rule** (`flip_levels` in `ahgold.py`): the resale target is the lower of the weekly and daily median, rounded down to whole silver. The ceiling is the lower of the weekly lower quartile and the price that leaves a 10% margin at the target after the 5% cut. The target must have traded in at least 20% of the sampled hours.
+- **Tracked goods:** a stackable good is tracked when it has a current lowest price, at least 100 units sold in the last day, at least 18 hourly prices in that day with a median of one silver or more, and at least 96 hourly prices in the last week. Each export writes the price levels of every tracked good.
+- **Price used:** click **Auctionator Scan**. When its summary scan completes, the list uses the prices that scan saw for 30 minutes, and a good the scan did not find on sale is left out. An ordinary search does not count as a scan. Without a fresh scan the list uses the hourly snapshot, which can be over an hour old. Auctionator's replicate scan is not read.
+- **The rule** (`flip_levels` in `ahgold.py`): the resale target is the lower of the weekly and daily median, rounded down to whole silver. The ceiling is the lower of the weekly lower quartile and the price that leaves a 10% margin at the target after the 5% cut. The target needs support in at least 20% of the sampled hours: an hour counts when the lowest price stood at or above the target and units sold in that hour. That is a proxy, because the feed does not say at which price those units sold.
 - **Verdict:** select a row and click Search. The header shows **BUY** at or below the ceiling and **DON’T BUY** above it, from the live listing and the quoted order.
-- **Check the numbers:** `python3 ahgold/ahgold.py backtest` replays the same rule over the stored hourly prices. `python3 ahgold/ahgold.py flips --gold 20` prints the current list in a terminal.
+- **Check the numbers:** `python3 ahgold/ahgold.py backtest` replays the same rule over the stored hourly prices. It counts a sale only in an hour with the lowest price at or above the target and units sold, and it leaves out signals whose holding period runs past the stored history. `python3 ahgold/ahgold.py flips --gold 20` prints the current list in a terminal.
+- **Right market only:** each export names its region, faction and ruleset. On a character of another faction, region or ruleset, or at a neutral auction house, the Flip tab stays empty and Sell refuses to post.
 
-Hourly prices live in the `hour` table of `ah.sqlite`. Each market fetch carries the last 24 hourly prices of every good, so one run a day keeps the table free of gaps. A good with too little stored history is fetched once from the API, at most 90 seconds per export.
+Hourly prices live in the `hour` table of `ah.sqlite`, for every stackable good on sale. Each market fetch carries the last 24 hourly prices of every good, so one run a day keeps the table free of gaps. A good with too little stored history is fetched once from the API, at most 90 seconds per export. Feed values are checked to be whole numbers before anything is written to the Lua file, and a malformed feed leaves the last export in place.
 
-The window can be resized with the bottom-right grip and moved by its title area. The **Farm** and **Craft** tabs are parked: `/ahg extras` shows them, and they need `python3 ahgold/ahgold.py export --extras`.
+The window can be resized with the bottom-right grip and moved by its title area. The **Farm** and **Craft** tabs are parked: `/ahg extras` shows them, and `python3 ahgold/ahgold.py export --extras` exports their data. That choice is remembered for the hourly timer until `export --no-extras`.
 
 Run `python3 ahgold/ahgold.py export` to write the game addon data, then use `/reload` in the client. The hourly timer does this for prices and flip levels. Run `python3 ahgold/ahgold.py wowhead` to update the parked recipe, item-source and NPC datasets.
 
@@ -34,7 +35,7 @@ Store each archive file at its URL's hostname and path, without an extra extensi
 
 Outputs live under `$AHGOLD_DATA`, defaulting to `$XDG_DATA_HOME/ahgold` or `~/.local/share/ahgold`. Inspect `wowhead_report.json` for completed phases, failures, stale inputs, and coverage. `recipe_unmatched.json` records auction recipes without a unique match. Missing detail, item, or NPC pages yield `*.partial.json` files for inspection and a nonzero exit. The exporter keeps using the last published dataset for that phase. Missing profession lists or spell tooltips stop the recipe phase while item and NPC processing continues. Successful raw requests are cached for 30 days under `cache/wowhead`.
 
-To run the offline suite from the repository root:
+To run the offline suite from the repository root (run `dev/setup.sh` once first, it installs the Lua parser that `dev/check.js` needs):
 
 ```sh
 python3 -m unittest discover -s ahgold/tests

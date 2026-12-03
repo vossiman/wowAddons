@@ -12,6 +12,8 @@ from pathlib import Path
 DATABASE = re.compile(rb"^AUCTIONATOR_PRICE_DATABASE\s*=\s*\{\s*$", re.M)
 LUA_FIELD = re.compile(rb'^\[(?:"((?:\\.|[^"\\])*)"|(\d+))\]\s*=\s*')
 ESCAPE = re.compile(rb'\\(\d{1,3}|.)')
+# Some clients end each array entry with its index as a comment: `"chunk", -- [1]`.
+ARRAY_COMMENT = re.compile(rb",?\s*--\s*\[\d+\]$")
 ESCAPES = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"\\": b"\\", b'"': b'"', b"'": b"'"}
 
 
@@ -84,7 +86,7 @@ def saved_table(lines, depth=0):
         raise ValueError("excessively nested SavedVariables")
     result, implicit = {}, 1
     for raw in lines:
-        value = raw.strip(b" \t\r").removesuffix(b",")
+        value = ARRAY_COMMENT.sub(b"", raw.strip(b" \t\r")).removesuffix(b",")
         if not value:
             continue
         if value == b"}":

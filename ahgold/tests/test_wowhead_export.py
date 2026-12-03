@@ -9,10 +9,26 @@ from export import cooldown_hours, recipe_rows, write_addon
 
 class ExportTests(unittest.TestCase):
     def test_legacy_and_unreadable_cooldowns(self):
-        self.assertEqual(cooldown_hours({"spell": 18560}), 95)
+        self.assertEqual(cooldown_hours({"spell": 18560}), -1, "no hardcoded durations")
         self.assertEqual(cooldown_hours({"spell": 18560, "cooldown_hours": 22.5}), 22.5)
         self.assertEqual(cooldown_hours({"spell": 18560, "cooldown_hours": None}), 0)
         self.assertEqual(cooldown_hours({"spell": 18560, "cooldown_unknown": True}), -1)
+
+    def test_only_numbers_are_written_unquoted_into_the_lua_file(self):
+        row = dict(id=1, ask=100, sell="os.exit()", vol24=200, commodity=True, s=None)
+        with TemporaryDirectory() as output:
+            with self.assertRaises(TypeError):
+                write_addon(Path(output), "test", 0, [row], {"mobs": [], "items": {}}, {"recipes": [], "vendor": {}}, {}, "H", 80)
+            self.assertFalse((Path(output) / "AHGoldData" / "Data.lua").exists(), "a rejected export writes no file")
+            for bad in (True, None, float("nan"), float("inf")):
+                with self.assertRaises(TypeError):
+                    write_addon(Path(output), "test", 0, [dict(row, sell=0)], {"mobs": [], "items": {}},
+                                {"recipes": [], "vendor": {}}, {}, "H", 80, flips=[[1, "Name", bad]])
+            target, *_ = write_addon(Path(output), 'te"st', 0, [dict(row, sell=0)], {"mobs": [], "items": {}},
+                                     {"recipes": [], "vendor": {}}, {}, "H", 80, flips=[[1, 'Na"me', 2.0, 2.5]])
+            text = (target / "Data.lua").read_text()
+            self.assertIn('{1,"Na\\"me",2,2.5},', text)
+            self.assertIn('house = "te\\"st",', text)
 
     def test_flip_history_exports_last_24_samples_and_preserves_gaps(self):
         row = dict(id=1, ask=100, sell=0, vol24=200, commodity=True, s=[999, None, 0, -1] + [100]*21)

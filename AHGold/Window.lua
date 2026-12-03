@@ -88,7 +88,7 @@ local scan = button("Auctionator Scan", 124, function()
     native:OnClick()
 end)
 scan:SetPoint("LEFT", title, "RIGHT", 18, 0)
-local subscribed = false
+local subscribed, scanHooked = false, false
 
 local Refresh
 local selected = {}
@@ -325,15 +325,25 @@ Refresh = function()
     local api = auctionatorAPI()
     if not subscribed and api and api.RegisterForDBUpdate then
         subscribed = true
+        -- This callback also fires after an ordinary search, so it only refreshes the cached reference price.
         api.RegisterForDBUpdate("AHGold", function()
-            NS.AuctionatorScanned()
             -- Let all of Auctionator's database handlers finish this event first.
             C_Timer.After(0, function()
-                if not win:IsShown() then return end
-                -- A finished scan changes which goods sit under their ceiling, so the Flip list is rebuilt.
-                if view == "Flip" then Refresh() elseif view == "Backlog" or view == "Sell" then drawDetails(chosen) end
+                if win:IsShown() and (view == "Flip" or view == "Backlog" or view == "Sell") then drawDetails(chosen) end
             end)
         end)
+    end
+    -- Only a completed summary scan carries the full list of what is on sale, with its prices.
+    local bus = Auctionator and Auctionator.EventBus
+    local scanEvents = Auctionator and Auctionator.IncrementalScan and Auctionator.IncrementalScan.Events
+    if not scanHooked and bus and bus.Register and scanEvents and scanEvents.ScanComplete then
+        scanHooked = true
+        bus:Register({ ReceiveEvent = function(_, _, results)
+            NS.AuctionatorScanned(results)
+            C_Timer.After(0, function()
+                if win:IsShown() and view == "Flip" then Refresh() end
+            end)
+        end }, { scanEvents.ScanComplete })
     end
     -- Farm and Craft are parked while the owner only flips: /ahg extras brings them back.
     local extras = AHGoldDB and AHGoldDB.extras and true or false
@@ -427,8 +437,8 @@ SlashCmdList["AHGOLD"] = function(msg)
         NS.Print("farm spots now ranked at " .. AHGoldDB.kph .. " kills per hour")
         Refresh()
     elseif cmd == "backlog" or cmd == "flip" then
-        flipMode = cmd == "backlog" and "Backlog" or "Buy"
         open("Flip")
+        setFlipMode(cmd == "backlog" and "Backlog" or "Buy") -- also asks the game for the current owned auctions
     elseif cmd == "extras" then
         AHGoldDB.extras = not AHGoldDB.extras
         NS.Print(AHGoldDB.extras and "Farm and Craft tabs shown. They need data from: ahgold.py export --extras"

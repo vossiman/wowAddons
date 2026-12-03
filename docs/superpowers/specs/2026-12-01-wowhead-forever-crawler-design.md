@@ -27,7 +27,7 @@ The implementation will run the whole ticket continuously: all nine professions,
 3. Item sources for every auction commodity with at least 20 units sold per day.
 4. Full Wowhead loot tables and spawn data for NPCs discovered through those item sources.
 5. A merged `drops.json` that uses Wowhead records where available and vanilla records only as fallback.
-6. Existing `python3 ahgold/ahgold.py export` invocation, using the new generated files.
+6. `python3 ahgold/ahgold.py export --extras`, using the new generated files. Plain `export` writes prices and flip levels only since the Farm and Craft tabs were parked on 2026-12-03.
 7. Offline parser and merge tests using the supplied real fixtures.
 
 ### Out of scope
@@ -61,11 +61,10 @@ Contain pure parsers with no filesystem or network side effects.
 
 - Parse `var listviewspells` with brace and string awareness, then quote bare JavaScript object keys before JSON decoding.
 - Parse `new Listview({ ... data: [...] })` blocks by block id. Do not use a fixed character window that can truncate large rows.
-- Parse spell tooltip cooldowns, including decimal days, hours, and minutes.
-- Parse `taught-by-item` and `sourcemore` recipe details.
-- Parse explicit character-level requirements and binding text when present.
 - Parse item source blocks, NPC `drops`, zone Listviews, and `g_mapperData` spawn coordinates.
-- Return structured parse issues for missing or malformed required data. Never substitute `_totalCount` for a row's own `outof`.
+- Raise `ValueError` for missing or malformed required data. Never substitute `_totalCount` for a row's own `outof`.
+
+As built, tooltip cooldowns, `taught-by-item` and `sourcemore` details, character-level requirements and binding text are parsed in `ahgold/wowhead_recipes.py`, and the callers in `wowhead_recipes.py` and `wowhead_drops.py` turn parse errors into report entries.
 
 ### `ahgold/wowhead_recipes.py` and `ahgold/wowhead_drops.py`
 
@@ -256,7 +255,7 @@ Update `ahgold/export.py` to read each matched recipe's cooldown from `recipe_sk
 
 Keep the existing Lua recipe row layout. Continue using the first two elements of `loot` and `skin`; the new metadata maps do not change farm calculations.
 
-`export` behavior remains:
+`export --extras` behavior remains:
 
 - Use `drops.json` when present, otherwise build the vanilla fallback.
 - Use `recipe_skill.json` when present, otherwise retain the current empty-skill fallback.
@@ -303,9 +302,9 @@ Cover:
 Run the full importer with a complete archive or indexed pages and two-second or slower request pacing. Validate row counts and the report before export. Then run:
 
 ```bash
-python3 ahgold/ahgold.py export
+python3 ahgold/ahgold.py export --extras
 python3 -m unittest discover -s ahgold/tests
 node dev/check.js
 ```
 
-Inspect the generated data for recipe, item-source, NPC, and fallback coverage. Ask the owner to perform the final in-game Craft tab check before treating that visual acceptance criterion as verified.
+Inspect the generated data for recipe, item-source, NPC, and fallback coverage. The exporter does not embed `item_sources.json`, so inspect that file directly. Ask the owner to turn the parked tabs on with `/ahg extras` and perform the final in-game Craft tab check before treating that visual acceptance criterion as verified.

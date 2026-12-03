@@ -145,6 +145,7 @@ local NS = {
     CUT = 0.95,
     Print = function(msg) messages[#messages + 1] = msg end,
     DataAgeMinutes = function() return state.age end,
+    Data = function() return nil end,
     Price = function() return { 100, state.postPrice, 20, 0, 1 } end,
     Money = function(copper) return tostring(copper) end,
     On = noop,
@@ -486,27 +487,32 @@ check("Buy and Sell reuse Auctionator prices; only the scan button starts its sc
     equal("", cachedText())
 end)
 
-check("Flip lists only goods at or below their ceiling, and a fresh scan overrides the snapshot", function()
-    local clock, scanned = 100000, {} -- long after any scan an earlier test reported
+local function flipRow(id, name, ask, ceiling, target)
+    return { id, name, ask, 350, ceiling or 420, target or 500, 530, 900, 90, 168, 9, 8, 320, 400, 490, 8, 390, 500, 600 }
+end
+
+check("Flip lists only goods at or below their ceiling, and a completed scan replaces the snapshot", function()
+    local clock = 100000 -- long after any scan an earlier test reported
     GetTime = function() return clock end
     GetMoney = function() return 200000 end
-    local function row(id, name, ask) return { id, name, ask, 350, 420, 500, 530, 900, 90, 168, 9, 8, 320, 400, 490, 8, 390, 500, 600, 0, 0 } end
-    NS.Data = function() return { flips = { row(1, "Cheap now", 400), row(2, "Dear now", 480), row(3, "Scan bargain", 470) } } end
-    Auctionator = {API={v1={
-        GetAuctionPriceByItemID=function(_, id) return scanned[id] end,
-        GetAuctionAgeByItemID=function(_, id) return scanned[id] and 0 or 3 end,
-    }}}
+    NS.Data = function()
+        return { flips = { flipRow(1, "Cheap now", 400), flipRow(2, "Dear now", 480), flipRow(3, "Scan bargain", 470),
+                           flipRow(4, "Sold out", 410) } }
+    end
     local rows, header = NS.Tabs.Flip()
-    equal(1, #rows, "snapshot rows")
-    equal(1, rows[1].itemID)
-    equal(true, header:find("1 of 3 tracked goods", 1, true) ~= nil)
+    equal(2, #rows, "snapshot rows")
+    equal(true, header:find("2 of 4 tracked goods", 1, true) ~= nil)
     equal(true, header:find("Scan for live prices", 1, true) ~= nil)
-    -- A scan finds item 3 cheaper than its snapshot and item 1 dearer. Item 2 was not seen, so it stays out.
-    scanned = { [1] = 450, [3] = 300 }
-    NS.AuctionatorScanned()
+    -- The scan lists item 3 cheaper than its snapshot and item 1 dearer. Items 2 and 4 are not on sale any more.
+    NS.AuctionatorScanned({
+        { itemKey = { itemID = 1 }, minPrice = 450, totalQuantity = 5 },
+        { itemKey = { itemID = 3 }, minPrice = 320, totalQuantity = 2 },
+        { itemKey = { itemID = 3 }, minPrice = 300, totalQuantity = 9 },
+        { itemKey = { itemID = 4 }, minPrice = 100, totalQuantity = 0 },
+    })
     clock = clock + 120
     rows, header = NS.Tabs.Flip()
-    equal(1, #rows, "scan rows")
+    equal(1, #rows, "scan rows: a sold-out good under its snapshot ceiling is gone")
     equal(3, rows[1].itemID)
     equal(true, rows[1].left:find("(scan)", 1, true) ~= nil)
     equal(true, header:find("Auctionator scan: 2 min old", 1, true) ~= nil)
@@ -517,12 +523,83 @@ check("Flip lists only goods at or below their ceiling, and a fresh scan overrid
     clock = clock + 1800
     equal(0, #NS.Tabs.Flip(), "expired scan with a stale snapshot")
     state.age = 10
-    rows = NS.Tabs.Flip()
-    equal(1, rows[1].itemID, "back to snapshot prices")
-    -- The best use of the wallet ranks first.
-    NS.Data = function() return { flips = { row(1, "Small edge", 415), row(2, "Big edge", 300) } } end
+    equal(2, #NS.Tabs.Flip(), "back to snapshot prices")
+    -- An ordinary search reaches Auctionator's database callback but is not a scan.
+    equal(nil, NS.Tabs.Flip()[1].left:find("(scan)", 1, true))
+    -- The best use of the wallet ranks first, counted in whole units the plan can buy.
+    NS.Data = function() return { flips = { flipRow(1, "Small edge", 415), flipRow(2, "Big edge", 300) } } end
     equal(2, NS.Tabs.Flip()[1].itemID)
+    GetMoney = function() return 1000 end -- a quarter is 250 copper: not one unit of the dear good
+    NS.Data = function() return { flips = { flipRow(5, "Too dear to buy", 300), flipRow(6, "Affordable", 20, 30, 40) } } end
+    rows = NS.Tabs.Flip()
+    equal(6, rows[1].itemID)
+    equal(true, rows[2].tip:find("up to 0 units", 1, true) ~= nil)
+    NS.Data = function() return nil end
+end)
+
+check("Prices from another market block posting and flips", function()
+    NS.Data = function() return { faction = "Horde", region = "eu", ruleset = "PvP", flips = { flipRow(1, "Cheap now", 400) } } end
+    GetMoney = function() return 200000 end
+    local faction, subzone, region, pvp = "Horde", "", 3, true
+    UnitFactionGroup = function() return faction end
+    GetSubZoneText = function() return subzone end
+    GetCurrentRegion = function() return region end
+    C_Map = { GetAreaInfo = function(area) return area == 35 and "Booty Bay" or "Elsewhere" end }
+    Enum.GameRule = { PvPRuleset = 1, RPRuleset = 2 }
+    C_GameRules = { IsGameRuleActive = function(rule) return rule == 1 and pvp end }
+    local function blocked(reason)
+        local ok, stop = sellAction()()
+        equal(false, ok, "post result")
+        equal(true, stop, "stops Post next")
+        equal(true, (messages[#messages] or ""):find(reason, 1, true) ~= nil, messages[#messages])
+        local rows, header = NS.Tabs.Flip()
+        equal(0, #rows)
+        equal(true, header:find(reason, 1, true) ~= nil, header)
+        local _, sellHeader = NS.Tabs.Sell()
+        equal(true, sellHeader:find("Do not post from here", 1, true) ~= nil)
+    end
+    equal(true, sellAction()(), "matching market posts")
+    equal(1, #NS.Tabs.Flip())
+    faction = "Alliance"; blocked("Horde auction house")
+    faction, subzone = "Horde", "Booty Bay"; blocked("Horde auction house")
+    subzone, region = "", 1; blocked("EU region")
+    region, pvp = 3, false; blocked("PvP realms, this one is PvE")
+    equal(1, state.postCalls, "only the matching market posted")
+    UnitFactionGroup, GetSubZoneText, GetCurrentRegion, C_Map, C_GameRules, Enum.GameRule = nil, nil, nil, nil, nil, nil
+    NS.Data = function() return nil end
+end)
+
+check("/ahg backlog asks the game for the current owned auctions", function()
+    local queries = 0
+    C_AuctionHouse.QueryOwnedAuctions = function() queries = queries + 1 end
+    SlashCmdList.AHGOLD("backlog")
+    equal(1, queries)
+    SlashCmdList.AHGOLD("flip")
+    equal(1, queries)
+    C_AuctionHouse.QueryOwnedAuctions = nil
+end)
+
+check("Only a completed Auctionator scan refreshes the Flip prices", function()
+    local listener, events, updates = nil, nil, 0
+    Auctionator = {
+        API = { v1 = { RegisterForDBUpdate = function() updates = updates + 1 end,
+                       GetAuctionPriceByItemID = function() return 1 end, GetAuctionAgeByItemID = function() return 0 end } },
+        IncrementalScan = { Events = { ScanComplete = "scan_complete", PricesProcessed = "prices_processed" } },
+        EventBus = { Register = function(_, l, e) listener, events = l, e end },
+    }
+    C_Timer = { After = function(_, callback) callback() end }
+    local clock = 500000
+    GetTime = function() return clock end
+    GetMoney = function() return 200000 end
+    NS.Data = function() return { flips = { flipRow(3, "Scan bargain", 470) } } end
+    SlashCmdList.AHGOLD("flip")
+    equal("scan_complete", events and events[1], "listens for the completed scan only")
+    equal(1, #events)
+    equal(0, #NS.Tabs.Flip(), "the cached Auctionator price alone lists nothing")
+    listener:ReceiveEvent("scan_complete", { { itemKey = { itemID = 3 }, minPrice = 300, totalQuantity = 4 } })
+    equal(3, NS.Tabs.Flip()[1].itemID)
     Auctionator = nil
+    NS.Data = function() return nil end
 end)
 
 check("Backlog reports realised profit from recorded sale prices", function()

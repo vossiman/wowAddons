@@ -19,6 +19,15 @@ class SnapshotTests(unittest.TestCase):
             b'["Legacy"] = "' + chunk + b'",', b'}'])
         self.assertEqual(price_tables(raw), {realm: {"1": (14, 1)} for realm in ("Current", "Expanded", "Legacy")})
 
+    def test_array_index_comments_from_other_clients_are_ignored(self):
+        chunk = b'\xa1A1\xa2Am\x0eAh\xa1A1\x01'
+        raw = b'\r\n'.join([
+            b'AUCTIONATOR_PRICE_DATABASE = {', b'["__dbversion"] = 8,',
+            b'["Current"] = {', b'"' + chunk + b'", -- [1]', b'["serialized"] = true,', b'},',
+            b'["Expanded"] = {', b'{', b'["1"] = {', b'["m"] = 14,', b'["h"] = {', b'["1"] = 1,', b'},', b'},',
+            b'}, -- [1]', b'["version"] = 2,', b'["serialized"] = true,', b'},', b'}'])
+        self.assertEqual(price_tables(raw), {realm: {"1": (14, 1)} for realm in ("Current", "Expanded")})
+
     def test_expanded_decimal_prices_and_malformed_keys(self):
         prefix = b'AUCTIONATOR_PRICE_DATABASE = {\n["__dbversion"] = 8,\n'
         expanded = b'["Realm"] = {\n["1"] = {\n["m"] = 14.5,\n},\n["2"] = {\n["m"] = 1.5e1,\n},\n},\n}'
