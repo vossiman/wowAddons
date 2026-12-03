@@ -157,7 +157,7 @@ local searchedItem, searchedName, browseReady, bookReady, browseFailed
 -- Prices seen by Auctionator's last completed summary scan count as live for 30 minutes. Only goods that scan
 -- listed are kept, so a good that sold out since the export drops off the list.
 local SCAN_FRESH_SECONDS = 1800
-local scanStamp, scanSeen, scanHouse = nil, {}, nil
+local scanStamp, scanSeen, scanUnits, scanHouse = nil, {}, {}, nil
 
 local NEUTRAL_AREAS = { 35, 976, 2255 } -- Booty Bay, Gadgetzan, Everlook
 
@@ -177,16 +177,19 @@ local function currentHouse()
 end
 
 function NS.AuctionatorScanned(results)
-    local seen = {}
+    local seen, units = {}, {}
     for _, result in ipairs(results or {}) do
         local id = result.itemKey and result.itemKey.itemID
         local price, quantity = result.minPrice, result.totalQuantity
-        if id and price and price > 0 and quantity and quantity > 0 and (not seen[id] or seen[id] > price) then
-            seen[id] = price
+        if id and price and price > 0 and quantity and quantity > 0 then
+            if not seen[id] or seen[id] > price then seen[id] = price end
+            units[id] = (units[id] or 0) + quantity
         end
     end
-    scanSeen, scanStamp, scanHouse = seen, GetTime(), currentHouse()
+    scanSeen, scanUnits, scanStamp, scanHouse = seen, units, GetTime(), currentHouse()
 end
+
+NS.CurrentHouse = currentHouse
 
 -- A scan only describes the auction house it ran at, so one from the neutral house never prices the faction's.
 local function scanMinutes()
@@ -214,6 +217,8 @@ function NS.MarketMismatch()
     local data = NS.Data()
     if not data or not data.faction then return nil end
     local house = currentHouse()
+    -- The neutral houses charge three times the cut and trade thinly: never traded, whatever the export names.
+    if house == "Neutral" then return "the neutral auction house is not supported" end
     if house ~= "unknown" and house ~= data.faction then
         return "prices are for the " .. data.faction .. " auction house, not this one"
     end
@@ -366,8 +371,14 @@ function NS.Tabs.Flip()
         if searchedItem == id and not browseFailed then quote, orderQty, orderVerdict = NS.FlipQuote(id) end
         local quotedAsk = quote and orderQty and orderQty > 0 and quote / orderQty
         local isLive = searchedItem == id and (quotedAsk or liveAsk) ~= nil
-        local plan = flipPlan(f, isLive and (quotedAsk or liveAsk) or price, isLive, isLive and available or nil,
-            quote, orderQty, scanned ~= nil)
+        -- A scan-priced plan never exceeds the units that scan saw on sale.
+        local stock = scanned and scanUnits[id] or nil
+        if isLive then stock = available end
+        local effective = isLive and (quotedAsk or liveAsk) or price
+        local plan = flipPlan(f, effective, isLive, stock, quote, orderQty, scanned ~= nil)
+        -- The row ranks by the same price, quantity and verdict its plan shows.
+        local buyable = planQuantity(f, effective, wallet, not (isLive or scanned), stock)
+        if orderVerdict and orderVerdict ~= "BUY" then buyable = 0 end
         if searchedItem == id then
             if quotedAsk or liveAsk then
                 local price = quotedAsk or liveAsk
@@ -388,7 +399,7 @@ function NS.Tabs.Flip()
             end
         end
         rows[#rows + 1] = {
-            sort = planQuantity(f, price, wallet, not scanned) * (target * NS.CUT - price),
+            sort = buyable * (target * NS.CUT - effective),
             itemID = id, key = id, title = name, history = data.flipHistoryVersion == 2 and (data.flipHistory or {})[id], forecast = f,
             detailStatus = searchedItem == id and liveHeader or range,
             left = label,
@@ -422,6 +433,12 @@ local function prepareResale(lot)
     -- A lot's target comes from the exported market, so it is only listed at that market's auction house.
     local mismatch = NS.MarketMismatch()
     if mismatch then return NS.Print("not listing here: " .. mismatch) end
+    -- This holds without any export loaded: the lot itself remembers where it was bought.
+    local house = currentHouse()
+    if house == "unknown" or lot.house ~= house then
+        return NS.Print("not listing here: this lot was bought at "
+            .. (lot.house and ("the " .. lot.house .. " auction house") or "an auction house that was not recorded"))
+    end
     local frame = AuctionHouseFrame.CommoditiesSellFrame
     if not (frame and frame.QuantityInput and frame.PriceInput and AuctionHouseFrame.SetPostItem) then
         return NS.Print("open the auction house Sell tab to list this lot")
@@ -483,7 +500,7 @@ function NS.Tabs.Backlog()
                 lot.total and NS.Money(lot.total) or "unknown", paid, lot.sold or 0, lot.quantity - remaining - (lot.sold or 0), NS.Money(lot.target))
                 .. (lot.total and ("\nProfit if all sell at target after AH cut, before deposits: "
                     .. NS.Money(math.floor(lot.quantity * lot.target * NS.CUT) - lot.total)) or "") .. outlook
-                .. (ended > 0 and "\n\n|cffffd270An auction ended while you were away.|r If the mail held gold, select this lot and type /ahg sold. If it held the goods, use Relist."
+                .. (ended > 0 and "\n\n|cffffd270An auction ended while you were away.|r If the mail held gold, select this lot and type /ahg sold, or /ahg sold 3 when only three units sold. They count at the listed price, oldest auction first. Use Relist for goods that came back."
                     or ""),
             actionText = ended > 0 and "Relist" or "List",
             action = (remaining + ended) > 0 and function() prepareResale(lot) end or nil,

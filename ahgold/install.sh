@@ -4,6 +4,8 @@
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 addons="${AHGOLD_ADDONS:-$HOME/Games/battlenet/drive_c/Program Files (x86)/World of Warcraft/_forever_/Interface/AddOns}"
+# The timer units run from another directory, so they need the absolute path.
+addons="$(realpath -m "$addons")"
 units="$HOME/.config/systemd/user"
 
 if [[ -e "$addons/AHGold" && ! -L "$addons/AHGold" ]]; then

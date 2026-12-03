@@ -53,6 +53,12 @@ def fetch(path, max_age_s, *, timeout=60):
     return parsed
 
 
+def hour_key(ms):
+    """The stored hour a timestamp belongs to. The feed publishes around minute 20, far from both edges of the
+    clock hour, so two snapshots an hour apart never share a key."""
+    return int(ms // HOUR_MS)
+
+
 def whole(value):
     """A non-negative whole number from the feed, or None. Booleans and text never pass."""
     if type(value) is float and value.is_integer():
@@ -79,6 +85,10 @@ def market(house, max_age_s=1800):
         # A missing price is a normal null. A price that is present but not a whole number is a broken feed.
         if any(raw is not None and whole(raw) is None
                for key, raw in zip(d["f"], values) if key in ("ask", "vol24", "depth5")):
+            rejected += 1
+            continue
+        # The same holds for the hourly arrays: nulls are gaps, anything else must be a whole number.
+        if any(p is not None and whole(p) is None for series in hourly for p in series or []):
             rejected += 1
             continue
         row.update(id=it["id"], name=it["name"], cls=it.get("cls"), sub=it.get("sub"), lvl=whole(it.get("lvl")) or 0,
@@ -134,7 +144,7 @@ def flip_candidate(row):
 
 def store_hours(db, house, snapshot_ms, rows):
     """Every market row carries its last 24 hourly asks and sales, so one fetch a day keeps the store gap-free."""
-    now = round(snapshot_ms / HOUR_MS)
+    now = hour_key(snapshot_ms)
     points = []
     for r in rows:
         # Kept for every commodity: a good that is quiet today still needs these hours once it trades again.
@@ -163,7 +173,7 @@ def local_series(db, house, item_id):
 
 def week_of(snapshot_ms):
     """The stored hour keys one week covers: the 168 hours that end with the snapshot's own hour."""
-    now = round(snapshot_ms / HOUR_MS)
+    now = hour_key(snapshot_ms)
     return now - 167, now
 
 
@@ -182,7 +192,7 @@ def history_source(db, house, snapshot_ms, deadline):
             # Hours already stored from a market row lack depth. The item history supplies it.
             db.executemany("INSERT INTO hour VALUES (?,?,?,?,?,?) ON CONFLICT(house, id, h) DO UPDATE SET"
                            " sold = COALESCE(sold, excluded.sold), depth = COALESCE(depth, excluded.depth)",
-                           [(house, item_id, round(t / HOUR_MS), whole(ask) or None, whole(sold), whole(d))
+                           [(house, item_id, hour_key(t), whole(ask) or None, whole(sold), whole(d))
                             for t, ask, sold, d in zip(series["t"], series["ask"], series["sold"], depth)
                             if whole(t) and (whole(ask) or whole(sold))])
             db.commit()
@@ -224,22 +234,24 @@ def backtest_rule(points, hold_hours=FLIP_HOLD_HOURS):
         ahead = [p for p in points[i + 1:i + 1 + hold_hours] if p[0] - h <= hold_hours and p[1]]
         # A sale needs units sold in the same hour the lowest price stood at or above the target.
         sale = next((p for p in ahead if p[1] >= target and (p[2] or 0) > 0), None)
-        if not sale and (not ahead or ahead[-1][0] - h < hold_hours * 0.9):
-            continue  # the exit hour was not observed
         held = sale[0] - h if sale else hold_hours
+        # Without a sale and without a price near the end of the hold, the outcome is unknown. The position
+        # still ties up the item for the whole hold, and it is reported apart from the settled trades.
+        known = sale or (ahead and ahead[-1][0] - h >= hold_hours * 0.9)
         trades.append(dict(h=h, filled=sale is not None, hours=held, stake=(depth or 0) * ask,
-                           ret=(target if sale else ahead[-1][1]) * CUT / ask - 1))
+                           ret=(target if sale else ahead[-1][1]) * CUT / ask - 1 if known else None))
         free_at = h + held + 1
     return trades, tested
 
 
 def cmd_backtest(args):
     db = open_db()
-    trades, tested = [], set()
+    trades, tested, unresolved = [], set(), 0
     for (item_id,) in db.execute("SELECT DISTINCT id FROM hour WHERE house = ?", (args.house,)).fetchall():
         found, hours = backtest_rule(db.execute("SELECT h, ask, sold, depth FROM hour WHERE house = ? AND id = ? ORDER BY h",
                                                 (args.house, item_id)).fetchall(), args.hold)
-        trades += found
+        trades += [t for t in found if t["ret"] is not None]
+        unresolved += sum(t["ret"] is None for t in found)
         tested |= hours
     if not tested:
         print("Nothing to replay. The hourly store needs over a week of prices: run export a few times first.")
@@ -247,7 +259,9 @@ def cmd_backtest(args):
     days = len(tested) / 24
     print(f"Flip rule replayed over {days:.1f} days of stored prices, hold up to {args.hold}h, buy at the lowest listing.")
     print("A sale counts only in an hour where the lowest price stood at or above the target and units sold."
-          " Unsold stock exits at market.\n")
+          " Unsold stock exits at market.")
+    print(f"{unresolved} more signals had no price near the end of their hold. Their outcome is unknown and they are"
+          " not in the figures below.\n")
     for label, group in (("all signals", trades),
                          ("at least 5g of stock near the price", [t for t in trades if t["stake"] >= 50000]),
                          ("stock near the price unknown", [t for t in trades if not t["stake"]])):
@@ -401,7 +415,7 @@ def flip_shortlist(rows, snapshot_ms, history, *, charts=None):
         try:
             series = history(row["id"])["series"]
             hours = [(ask, sold or 0) for t, ask, sold in zip(series["t"], series["ask"], series["sold"])
-                     if first <= round(t / HOUR_MS) <= last and ask and ask > 0]
+                     if first <= hour_key(t) <= last and ask and ask > 0]
         except (OSError, HTTPException, EOFError, zlib.error, ValueError, KeyError, TypeError):
             missed += 1
             continue

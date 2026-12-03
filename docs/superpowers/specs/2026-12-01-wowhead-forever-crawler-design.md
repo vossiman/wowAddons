@@ -48,7 +48,7 @@ Own all HTTP and raw-cache behavior.
 - Support Wowhead HTML pages and tooltip JSON responses. Decode tooltip JSON if Firecrawl returns it directly or wraps it in a simple HTML body.
 - Use one rate limiter for every Wowhead request, with at least two seconds between request starts.
 - Retry temporary failures and honor `Retry-After`. Use bounded exponential backoff for other retryable failures.
-- Cache every successful raw response before parsing. Key cache files by a stable hash of the full URL and store URL, fetch time, and response metadata alongside the content.
+- Cache every successful raw response before parsing. Key cache files by a stable hash of the full URL and store the URL and fetch time alongside the content. Response metadata is not kept.
 - Reuse cached responses younger than 30 days without calling Firecrawl.
 - If a refresh fails and an older cached response exists, use the stale response and mark it stale in the crawl report. If no cached response exists, record the failure.
 - Write cache and output files atomically so interruption cannot leave partial JSON or HTML.

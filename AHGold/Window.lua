@@ -447,7 +447,8 @@ SlashCmdList["AHGOLD"] = function(msg)
         setFlipMode(cmd == "backlog" and "Backlog" or "Buy") -- also asks the game for the current owned auctions
     elseif cmd == "sold" then
         local lot = view == "Backlog" and chosen and chosen.key
-        local units = type(lot) == "table" and NS.FlipMarkSold(lot) or 0
+        local limit = tonumber(arg) and math.floor(tonumber(arg))
+        local units = type(lot) == "table" and (not limit or limit >= 1) and NS.FlipMarkSold(lot, limit) or 0
         NS.Print(units > 0 and string.format("marked %d x %s as sold", units, lot.name or "item")
             or "select a Backlog lot with an ended auction first")
     elseif cmd == "extras" then

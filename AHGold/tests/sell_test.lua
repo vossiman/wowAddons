@@ -155,6 +155,8 @@ local NS = {
 local events, hooks = {}, {}
 NS.On = function(event, fn) events[event] = fn end
 UnitGUID = function() return "bank-alt" end
+local function hordeCharacter() return "Horde" end
+UnitFactionGroup = hordeCharacter
 time, date = os.time, os.date
 GetTime = os.clock
 for _, method in ipairs({"SendBrowseQuery", "StartCommoditiesPurchase", "ConfirmCommoditiesPurchase", "CancelCommoditiesPurchase", "ConfirmPostCommodity"}) do
@@ -561,7 +563,12 @@ check("Prices from another market block posting and flips", function()
     equal(true, sellAction()(), "matching market posts")
     equal(1, #NS.Tabs.Flip())
     faction = "Alliance"; blocked("Horde auction house")
-    faction, subzone = "Horde", "Booty Bay"; blocked("Horde auction house")
+    faction, subzone = "Horde", "Booty Bay"; blocked("neutral auction house is not supported")
+    -- Even an export of the neutral house is not traded there.
+    local horde = NS.Data()
+    NS.Data = function() return { faction = "Neutral", region = "eu", ruleset = "PvP", flips = horde.flips } end
+    blocked("neutral auction house is not supported")
+    NS.Data = function() return horde end
     subzone, region = "", 1; blocked("EU region")
     region, pvp = 3, false; blocked("PvP realms, this one is PvE")
     -- Hardcore is its own market, and an export of a group nobody could name matches no character.
@@ -576,7 +583,8 @@ check("Prices from another market block posting and flips", function()
     pvp = true
     equal(2, state.postCalls, "only the matching markets posted")
     -- A lot bought at the faction house is not listed from the neutral one.
-    AHGoldDB.flipBooks = {[UnitGUID("player")]={ {id=101, name="Turtle Scale", quantity=3, total=900, target=500, listings={}, bought=0} }}
+    local bought = {id=101, name="Turtle Scale", quantity=3, total=900, target=500, listings={}, bought=0, house="Horde"}
+    AHGoldDB.flipBooks = {[UnitGUID("player")]={ bought }}
     local drafted = 0
     local sell = AuctionHouseFrame.CommoditiesSellFrame
     local setQuantity = sell.QuantityInput.SetQuantity
@@ -588,6 +596,18 @@ check("Prices from another market block posting and flips", function()
     subzone = ""
     NS.Tabs.Backlog()[1].action()
     equal(1, drafted, "resale draft at the lot's own house")
+    -- The lot remembers its house, so the check holds with no export loaded and for a lot of unknown origin.
+    local export2 = NS.Data
+    NS.Data = function() return nil end
+    faction = "Alliance"
+    NS.Tabs.Backlog()[1].action()
+    equal(1, drafted, "no draft at another faction's house without an export")
+    faction, bought.house = "Horde", nil
+    NS.Tabs.Backlog()[1].action()
+    equal(1, drafted, "no draft for a lot whose house was never recorded")
+    equal(true, (messages[#messages] or ""):find("not recorded", 1, true) ~= nil)
+    bought.house = "Horde"
+    NS.Data = export2
     sell.QuantityInput.SetQuantity = setQuantity
     -- A scan made at the neutral house says nothing about the faction house.
     local clock = 900000
@@ -600,7 +620,7 @@ check("Prices from another market block posting and flips", function()
     NS.AuctionatorScanned({ { itemKey = { itemID = 1 }, minPrice = 300, totalQuantity = 4 } })
     equal(true, NS.Tabs.Flip()[1].left:find("(scan)", 1, true) ~= nil, "a scan at this house is used")
     clock = clock + 4000
-    UnitFactionGroup, GetSubZoneText, GetCurrentRegion, C_Map, C_GameRules, Enum.GameRule = nil, nil, nil, nil, nil, nil
+    UnitFactionGroup, GetSubZoneText, GetCurrentRegion, C_Map, C_GameRules, Enum.GameRule = hordeCharacter, nil, nil, nil, nil, nil
     NS.Data = function() return nil end
 end)
 
@@ -612,9 +632,16 @@ check("An auction that ended offline is settled as sold by the owner", function(
     equal(true, rows[1].tip:find("/ahg sold", 1, true) ~= nil, "the lot explains how to settle it")
     equal(true, header:find("Sold 1 units", 1, true) ~= nil, header)
     SlashCmdList.AHGOLD("backlog")
+    -- Only one of the two ended units sold: the other stays ended and can be relisted.
+    SlashCmdList.AHGOLD("sold 1")
+    equal(2, lot.sold)
+    equal(450 + 480, lot.proceeds, "credited at the listed price")
+    equal(1, NS.FlipEnded(lot))
+    SlashCmdList.AHGOLD("sold 0")
+    equal(2, lot.sold, "zero settles nothing")
     SlashCmdList.AHGOLD("sold")
     equal(3, lot.sold)
-    equal(450 + 2 * 480, lot.proceeds, "credited at the listed price")
+    equal(450 + 2 * 480, lot.proceeds)
     equal(nil, lot.listings[7])
     equal(1, lot.listings[8].quantity, "a live auction is untouched")
     equal(0, NS.FlipEnded(lot))
@@ -622,6 +649,64 @@ check("An auction that ended offline is settled as sold by the owner", function(
     equal(true, (messages[#messages] or ""):find("select a Backlog lot", 1, true) ~= nil, "nothing left to settle")
     equal(3, lot.sold)
     AHGoldDB.flipBooks = nil
+end)
+
+check("A posted listing is saved before the game confirms its item, and a foreign auction is dropped", function()
+    local lot = {id=101, name="Turtle Scale", quantity=5, total=1500, target=500, listings={}, bought=0, house="Horde"}
+    AHGoldDB.flipBooks = {[UnitGUID("player")]={ lot }}
+    Enum.AuctionStatus = {Sold=1}
+    C_AuctionHouse.HasFullOwnedAuctionResults = function() return true end
+    C_AuctionHouse.GetAuctionInfoByID = function() return nil end
+    NS.SetFlipSellLot(lot)
+    hooks.PostCommodity({bag=0, slot=1}, 3, 2, 500)
+    events.AUCTION_HOUSE_AUCTION_CREATED(8001)
+    -- A reload here keeps the record: it lives in the saved lot, not in session memory.
+    equal(2, lot.listings[8001].quantity)
+    equal(true, lot.listings[8001].unverified)
+    equal(3, NS.FlipUnlisted(lot))
+    C_AuctionHouse.GetOwnedAuctions = function() return {{auctionID=8001, itemKey={itemID=101}, quantity=2}} end
+    events.OWNED_AUCTIONS_UPDATED()
+    equal(nil, lot.listings[8001].unverified, "confirmed by the owned auctions")
+    NS.SetFlipSellLot(lot)
+    hooks.PostCommodity({bag=0, slot=1}, 3, 1, 500)
+    events.AUCTION_HOUSE_AUCTION_CREATED(8002)
+    C_AuctionHouse.GetOwnedAuctions = function()
+        return {{auctionID=8001, itemKey={itemID=101}, quantity=2}, {auctionID=8002, itemKey={itemID=999}, quantity=1}}
+    end
+    events.OWNED_AUCTIONS_UPDATED()
+    equal(nil, lot.listings[8002], "an auction of another item is not this lot's")
+    equal(3, NS.FlipUnlisted(lot))
+    AHGoldDB.flipBooks = nil
+end)
+
+check("A plan never exceeds the stock a scan saw, and a rejected search does not rank first", function()
+    local clock = 2000000
+    GetTime = function() return clock end
+    GetMoney = function() return 200000 end
+    NS.Safe = function(v) return v end
+    NS.Data = function() return { flips = { flipRow(1, "One unit left", 400), flipRow(2, "Plenty", 410) } } end
+    NS.AuctionatorScanned({ { itemKey = { itemID = 1 }, minPrice = 300, totalQuantity = 1 },
+                            { itemKey = { itemID = 2 }, minPrice = 310, totalQuantity = 40 } })
+    local rows = NS.Tabs.Flip()
+    equal(2, rows[1].itemID, "nine units of the second good beat one unit of the first")
+    equal(true, rows[2].tip:find("Scan estimate: up to 1 units", 1, true) ~= nil, rows[2].tip)
+    -- A searched good whose live price is above the ceiling stays visible but ranks below a buyable one.
+    NS.Data = function() return { flips = { flipRow(1, "Looked cheap", 300), flipRow(2, "Still fine", 410) } } end
+    NS.AuctionatorScanned({})
+    clock = clock + 4000
+    AuctionHouseFrameDisplayMode = { Buy = "Buy" }
+    AuctionHouseFrame.SetDisplayMode = function() end
+    AuctionHouseFrame.SetSearchText = function() end
+    AuctionHouseFrame.SearchBar = { StartSearch = function() end }
+    equal(1, NS.Tabs.Flip()[1].itemID, "by snapshot price it ranks first")
+    NS.Tabs.Flip()[1].action()
+    C_AuctionHouse.GetBrowseResults = function() return { { itemKey = { itemID = 1 }, minPrice = 480 } } end
+    events.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
+    rows = NS.Tabs.Flip()
+    equal(2, rows[1].itemID, "the live price is above the ceiling, so the other good leads")
+    equal(true, rows[2].left:find("DON", 1, true) ~= nil)
+    NS.ClearFlipSearch()
+    NS.Data = function() return nil end
 end)
 
 check("/ahg backlog asks the game for the current owned auctions", function()

@@ -143,6 +143,8 @@ local function finishPurchase(id, quantity)
     if not book then return end
     confirmed.bought = time()
     confirmed.listings = {}
+    -- The resale target belongs to this auction house, so the lot is only ever listed here.
+    confirmed.house = NS.CurrentHouse and NS.CurrentHouse() or nil
     book[#book + 1] = confirmed
     NS.Print(string.format("Backlog: bought %d x %s for %s total.", quantity, confirmed.name,
         confirmed.total and NS.Money(confirmed.total) or "an unknown price"))
@@ -169,7 +171,6 @@ NS.On("AUCTION_HOUSE_POST_WARNING", clearSubmission)
 NS.On("AUCTION_HOUSE_SHOW_ERROR", clearSubmission)
 NS.On("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED", clearSubmission)
 NS.On("AUCTION_HOUSE_POST_ERROR", function() submission = nil end)
-local awaitingIdentity = {}
 local function recordListing(post, auctionID, itemID)
     if post.lot.id == itemID and not post.lot.listings[auctionID] then
         local free = NS.FlipUnlisted(post.lot)
@@ -195,7 +196,10 @@ NS.On("AUCTION_HOUSE_AUCTION_CREATED", function(auctionID)
     if info and info.itemKey then
         recordListing(post, auctionID, info.itemKey.itemID)
     else
-        awaitingIdentity[auctionID] = post
+        -- The draft was checked to hold this lot's item, so the listing is saved at once and survives a reload.
+        -- The next owned-auctions result confirms the item or removes the record.
+        recordListing(post, auctionID, post.lot.id)
+        if post.lot.listings[auctionID] then post.lot.listings[auctionID].unverified = true end
         if C_AuctionHouse.QueryOwnedAuctions then C_AuctionHouse.QueryOwnedAuctions({}) end
     end
 end)
@@ -219,13 +223,20 @@ end
 
 -- An auction that ended while the character was offline is ambiguous. The owner settles it from the mail:
 -- gold means sold at the listed price, goods mean returned (Relist picks those up from the bags).
-function NS.FlipMarkSold(lot)
-    local units = 0
+-- `limit` caps the units counted as sold, oldest auction first. The rest stay ended and can be relisted.
+function NS.FlipMarkSold(lot, limit)
+    local ids, units = {}, 0
     for id, listing in pairs(lot.listings or {}) do
-        if listing.ended then
-            credit(lot, listing.quantity, listing.price)
-            units = units + listing.quantity
-            lot.listings[id] = nil
+        if listing.ended then ids[#ids + 1] = id end
+    end
+    table.sort(ids)
+    for _, id in ipairs(ids) do
+        local listing = lot.listings[id]
+        local take = math.min(listing.quantity, (limit or math.huge) - units)
+        if take > 0 then
+            credit(lot, take, listing.price)
+            units, listing.quantity = units + take, listing.quantity - take
+            if listing.quantity == 0 then lot.listings[id] = nil end
         end
     end
     if units > 0 then refresh() end
@@ -240,16 +251,19 @@ NS.On("OWNED_AUCTIONS_UPDATED", function()
     if not C_AuctionHouse.HasFullOwnedAuctionResults or not C_AuctionHouse.HasFullOwnedAuctionResults() then return end
     local owned = {}
     for _, auction in ipairs(C_AuctionHouse.GetOwnedAuctions() or {}) do owned[auction.auctionID] = auction end
-    for id, post in pairs(awaitingIdentity) do
-        if owned[id] and owned[id].itemKey then
-            recordListing(post, id, owned[id].itemKey.itemID)
-            awaitingIdentity[id] = nil
-        end
-    end
     for _, lot in ipairs(NS.FlipLots()) do
         for id, listing in pairs(lot.listings) do
             local auction = owned[id]
-            if auction and Enum.AuctionStatus and auction.status == Enum.AuctionStatus.Sold then
+            if listing.unverified and auction and auction.itemKey then
+                listing.unverified = nil
+                if auction.itemKey.itemID ~= lot.id then
+                    lot.listings[id] = nil -- another item's auction, not this lot's
+                    auction = nil
+                end
+            end
+            if not lot.listings[id] then
+                -- removed above
+            elseif auction and Enum.AuctionStatus and auction.status == Enum.AuctionStatus.Sold then
                 credit(lot, listing.quantity, listing.price)
                 lot.listings[id] = nil
             elseif auction and auction.quantity then

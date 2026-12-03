@@ -118,13 +118,20 @@ class FlipTests(unittest.TestCase):
         self.assertEqual(cli.backtest_rule(quiet + dip + recovery)[0], [], "under 100 sold a day: no trade")
         # A signal without a full holding period of later prices is left open, not settled early.
         self.assertEqual(cli.backtest_rule(calm + dip + recovery[:30]), ([], set(range(95, 183))))
+        # No sale and no price near the end of the hold: the outcome is unknown, and the item stays tied up.
+        sparse = [(h, 380, 0, 30) for h in range(201, 230)] + [(h, 500, 10, 30) for h in range(260, 330)]
+        found, _ = cli.backtest_rule(calm + dip + sparse)
+        self.assertEqual([(t["h"], t["filled"], t["ret"]) for t in found if t["h"] < 249], [(200, False, None)])
+        # Two snapshots an hour apart keep separate hours even when the feed runs late or early.
+        minute = 60000
+        self.assertEqual([cli.hour_key(12 * cli.HOUR_MS + 31 * minute), cli.hour_key(13 * cli.HOUR_MS + 29 * minute)], [12, 13])
         self.assertEqual(cli.positive_int("48"), 48)
         self.assertRaises(Exception, cli.positive_int, "0")
 
     def test_market_rows_are_typed_before_they_reach_the_lua_export(self):
         def feed(items):
             return {"house": {"snapshot": 5, "faction": "horde", "region": "eu"}, "f": ["ask", "vol24", "depth5"], "items": items}
-        good = {"id": 1, "name": "Tin Bar", "o": [450, 800.0, 40], "sell": 12, "s": [450, None], "v": [3, "x"], "q": "COMMON"}
+        good = {"id": 1, "name": "Tin Bar", "o": [450, 800.0, 40], "sell": 12, "s": [450, None], "v": [3, None], "q": "COMMON"}
         odd = {"id": 2, "name": "Odd", "o": ["os.exit()", True, -4], "sell": "print(1)", "s": None, "v": None}
         original = cli.fetch
         try:
@@ -137,6 +144,9 @@ class FlipTests(unittest.TestCase):
             cli.fetch = lambda *a, **k: feed([good] * 30 + [dict(good, id=50, o=[None, None, None], sell="print(1)")])
             unlisted = cli.market("h")[1][-1]
             self.assertEqual((unlisted["ask"], unlisted["vol24"], unlisted["sell"]), (None, None, 0))
+            # The hourly arrays follow the same rule: text in them must stop the export, not empty the flip list.
+            cli.fetch = lambda *a, **k: feed([dict(good, id=n, s=["450", "450"]) for n in range(1, 40)])
+            self.assertRaises(ValueError, cli.market, "h")
             # Prices arriving as text in every row must stop the export, not empty it.
             cli.fetch = lambda *a, **k: feed([dict(good, id=n, o=["450", 800, 40]) for n in range(1, 40)])
             self.assertRaises(ValueError, cli.market, "h")
