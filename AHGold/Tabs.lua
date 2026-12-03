@@ -157,7 +157,24 @@ local searchedItem, searchedName, browseReady, bookReady, browseFailed
 -- Prices seen by Auctionator's last completed summary scan count as live for 30 minutes. Only goods that scan
 -- listed are kept, so a good that sold out since the export drops off the list.
 local SCAN_FRESH_SECONDS = 1800
-local scanStamp, scanSeen = nil, {}
+local scanStamp, scanSeen, scanHouse = nil, {}, nil
+
+local NEUTRAL_AREAS = { 35, 976, 2255 } -- Booty Bay, Gadgetzan, Everlook
+
+local function atNeutralHouse()
+    local here = GetSubZoneText and GetSubZoneText()
+    if not here or here == "" then return false end
+    for _, area in ipairs(NEUTRAL_AREAS) do
+        if C_Map and C_Map.GetAreaInfo and C_Map.GetAreaInfo(area) == here then return true end
+    end
+    return false
+end
+
+-- Which auction house this character is standing at: its faction's, or the neutral one.
+local function currentHouse()
+    if atNeutralHouse() then return "Neutral" end
+    return UnitFactionGroup and UnitFactionGroup("player") or "unknown"
+end
 
 function NS.AuctionatorScanned(results)
     local seen = {}
@@ -168,11 +185,12 @@ function NS.AuctionatorScanned(results)
             seen[id] = price
         end
     end
-    scanSeen, scanStamp = seen, GetTime()
+    scanSeen, scanStamp, scanHouse = seen, GetTime(), currentHouse()
 end
 
+-- A scan only describes the auction house it ran at, so one from the neutral house never prices the faction's.
 local function scanMinutes()
-    if not scanStamp or GetTime() - scanStamp > SCAN_FRESH_SECONDS then return nil end
+    if not scanStamp or GetTime() - scanStamp > SCAN_FRESH_SECONDS or scanHouse ~= currentHouse() then return nil end
     return math.floor((GetTime() - scanStamp) / 60)
 end
 
@@ -190,24 +208,13 @@ local function planQuantity(f, price, wallet, snapshotPriced, available)
 end
 
 local REGIONS = { "us", "kr", "eu", "tw", "cn" }
-local NEUTRAL_AREAS = { 35, 976, 2255 } -- Booty Bay, Gadgetzan, Everlook
-
-local function atNeutralHouse()
-    local here = GetSubZoneText and GetSubZoneText()
-    if not here or here == "" then return false end
-    for _, area in ipairs(NEUTRAL_AREAS) do
-        if C_Map and C_Map.GetAreaInfo and C_Map.GetAreaInfo(area) == here then return true end
-    end
-    return false
-end
 
 -- The export prices one auction house. Returns why this character is not trading there, or nil when it is.
 function NS.MarketMismatch()
     local data = NS.Data()
     if not data or not data.faction then return nil end
-    local faction = UnitFactionGroup and UnitFactionGroup("player")
-    if atNeutralHouse() then faction = "Neutral" end
-    if faction and faction ~= data.faction then
+    local house = currentHouse()
+    if house ~= "unknown" and house ~= data.faction then
         return "prices are for the " .. data.faction .. " auction house, not this one"
     end
     local region = GetCurrentRegion and REGIONS[GetCurrentRegion()]
@@ -217,7 +224,9 @@ function NS.MarketMismatch()
     local rules, kinds = C_GameRules and C_GameRules.IsGameRuleActive, Enum and Enum.GameRule
     if rules and kinds and kinds.PvPRuleset and kinds.RPRuleset and data.ruleset and data.ruleset ~= "" then
         local pvp, rp = rules(kinds.PvPRuleset), rules(kinds.RPRuleset)
-        local ruleset = pvp and rp and "RPPvP" or pvp and "PvP" or rp and "RP" or "PvE"
+        local hardcore = kinds.HardcoreRuleset and rules(kinds.HardcoreRuleset)
+        -- Same order as Auctionator's GetRegionalRulesetName. No export is labelled HC, so Hardcore never matches.
+        local ruleset = pvp and rp and "RPPvP" or pvp and "PvP" or rp and "RP" or hardcore and "HC" or "PvE"
         if ruleset ~= data.ruleset then return "prices are for " .. data.ruleset .. " realms, this one is " .. ruleset end
     end
     return nil
@@ -410,6 +419,9 @@ end
 
 local function prepareResale(lot)
     if not ahOpen() then return NS.Print("open the auction house to list this lot") end
+    -- A lot's target comes from the exported market, so it is only listed at that market's auction house.
+    local mismatch = NS.MarketMismatch()
+    if mismatch then return NS.Print("not listing here: " .. mismatch) end
     local frame = AuctionHouseFrame.CommoditiesSellFrame
     if not (frame and frame.QuantityInput and frame.PriceInput and AuctionHouseFrame.SetPostItem) then
         return NS.Print("open the auction house Sell tab to list this lot")
@@ -470,7 +482,9 @@ function NS.Tabs.Backlog()
                 date("%Y-%m-%d %H:%M", lot.bought), lot.quantity,
                 lot.total and NS.Money(lot.total) or "unknown", paid, lot.sold or 0, lot.quantity - remaining - (lot.sold or 0), NS.Money(lot.target))
                 .. (lot.total and ("\nProfit if all sell at target after AH cut, before deposits: "
-                    .. NS.Money(math.floor(lot.quantity * lot.target * NS.CUT) - lot.total)) or "") .. outlook,
+                    .. NS.Money(math.floor(lot.quantity * lot.target * NS.CUT) - lot.total)) or "") .. outlook
+                .. (ended > 0 and "\n\n|cffffd270An auction ended while you were away.|r If the mail held gold, select this lot and type /ahg sold. If it held the goods, use Relist."
+                    or ""),
             actionText = ended > 0 and "Relist" or "List",
             action = (remaining + ended) > 0 and function() prepareResale(lot) end or nil,
         }

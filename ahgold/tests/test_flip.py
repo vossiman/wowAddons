@@ -25,8 +25,10 @@ class FlipTests(unittest.TestCase):
         self.assertEqual(charts[4371], [400]*23 + [390])
         # A good priced above its ceiling stays in the export: a later scan in game may find it cheaper.
         self.assertEqual(([f[:10] for f in flips], misses),
-                         ([[4371, "Bronze Tube", 390, 400, 400, 500, 500, 800, 123, 168],
-                           [1, "Bronze Tube", 401, 400, 400, 500, 500, 800, 123, 168]], 0))
+                         ([[4371, "Bronze Tube", 390, 400, 400, 500, 500, 800, 122, 167],
+                           [1, "Bronze Tube", 401, 400, 400, 500, 500, 800, 122, 167]], 0))
+        # The week is the 168 stored hours that end with the snapshot's own hour, as in the backtest.
+        self.assertEqual(cli.week_of(snapshot), (100 * 24 - 167, 100 * 24))
         # A hole in the timestamped history stays at that hour; a future price cannot fill it.
         history["series"]["t"][4] = snapshot + 3600000
         cli.flip_shortlist(rows, snapshot, lambda _: history, charts=charts)
@@ -130,7 +132,14 @@ class FlipTests(unittest.TestCase):
             house, rows = cli.market("h")
             self.assertEqual((rows[0]["ask"], rows[0]["vol24"], rows[0]["sell"], rows[0]["s"], rows[0]["v"], rows[0]["q"]),
                              (450, 800, 12, [450, None], [3, None], "COMMON"))
-            self.assertEqual((rows[1]["ask"], rows[1]["vol24"], rows[1]["depth5"], rows[1]["sell"]), (None, None, None, 0))
+            # A price that is present but not a number drops the row. A missing price is an ordinary null.
+            self.assertEqual([r["id"] for r in rows[:3]], [1, 3, 4])
+            cli.fetch = lambda *a, **k: feed([good] * 30 + [dict(good, id=50, o=[None, None, None], sell="print(1)")])
+            unlisted = cli.market("h")[1][-1]
+            self.assertEqual((unlisted["ask"], unlisted["vol24"], unlisted["sell"]), (None, None, 0))
+            # Prices arriving as text in every row must stop the export, not empty it.
+            cli.fetch = lambda *a, **k: feed([dict(good, id=n, o=["450", 800, 40]) for n in range(1, 40)])
+            self.assertRaises(ValueError, cli.market, "h")
             # A row without a usable id or name is dropped. Too many of them, or a bad house record, stops the export.
             cli.fetch = lambda *a, **k: feed([good] * 30 + [dict(good, id="7; os.exit()")])
             self.assertEqual(len(cli.market("h")[1]), 30)

@@ -383,6 +383,12 @@ local restored = false
 win:SetScript("OnShow", function()
     if not restored then
         restored = true
+        -- Scan and snapshot prices expire by the clock, so an open Flip list is rebuilt every minute.
+        if C_Timer and C_Timer.NewTicker then
+            C_Timer.NewTicker(60, function()
+                if win:IsShown() and view == "Flip" then Refresh() end
+            end)
+        end
         local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
         local minW, minH = math.min(640, sw), math.min(370, sh)
         updateBounds()
@@ -439,6 +445,11 @@ SlashCmdList["AHGOLD"] = function(msg)
     elseif cmd == "backlog" or cmd == "flip" then
         open("Flip")
         setFlipMode(cmd == "backlog" and "Backlog" or "Buy") -- also asks the game for the current owned auctions
+    elseif cmd == "sold" then
+        local lot = view == "Backlog" and chosen and chosen.key
+        local units = type(lot) == "table" and NS.FlipMarkSold(lot) or 0
+        NS.Print(units > 0 and string.format("marked %d x %s as sold", units, lot.name or "item")
+            or "select a Backlog lot with an ended auction first")
     elseif cmd == "extras" then
         AHGoldDB.extras = not AHGoldDB.extras
         NS.Print(AHGoldDB.extras and "Farm and Craft tabs shown. They need data from: ahgold.py export --extras"

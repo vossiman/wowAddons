@@ -1,5 +1,6 @@
 """Writes the AHGoldData addon: prices, farm spots and recipes as one Lua table."""
 import os
+import re
 import tempfile
 import statistics
 import time
@@ -110,7 +111,7 @@ def write_addon(addons_dir, house, snapshot_ms, rows, drops, recipes, skills, fa
     for r in rows:
         if r["ask"]:
             numbers = [r["ask"], post_price(r), r["vol24"] or 0, r.get("sell") or 0, 1 if r["commodity"] else 0]
-            out.append(f"[{lua_num(r['id'])}]={{" + ",".join(lua_num(n) for n in numbers) + "}},")
+            out.append(f"[{lua_num(r['id'])}]=" + "{" + ",".join(lua_num(n) for n in numbers) + "},")
     out += ["},", "-- { name, zone, minLevel, maxLevel, lootCopper, skinCopper, killsPerHourCap, topDrops, areaID }", "farms = {"]
     farms = farm_rows(drops, by_id, faction, kph)
     out += [lua_row(f) + "," for f in farms]
@@ -123,12 +124,17 @@ def write_addon(addons_dir, house, snapshot_ms, rows, drops, recipes, skills, fa
     for item_id, hourly in (charts or {}).items():
         out.append(f"[{lua_num(item_id)}]=" + lua_row(hourly) + ",")
     out += ["},", "}", ""]
+    text = "\n".join(out)
+    # The names are the only text in the file. With them removed, every table must still open and close.
+    bare = re.sub(r'"(?:[^"\\]|\\.)*"', "", text)
+    if bare.count("{") != bare.count("}") or not text.endswith("}\n"):
+        raise ValueError("export would not be valid Lua")
     target = addons_dir / "AHGoldData"
     target.mkdir(exist_ok=True)
     (target / "AHGoldData.toc").write_text(TOC)
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target, delete=False) as f:
         try:
-            f.write("\n".join(out))
+            f.write(text)
             f.close()
             os.replace(f.name, target / "Data.lua")
         finally:

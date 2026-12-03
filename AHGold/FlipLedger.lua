@@ -217,6 +217,21 @@ local function credit(lot, quantity, price)
     lot.sold = (lot.sold or 0) + quantity
 end
 
+-- An auction that ended while the character was offline is ambiguous. The owner settles it from the mail:
+-- gold means sold at the listed price, goods mean returned (Relist picks those up from the bags).
+function NS.FlipMarkSold(lot)
+    local units = 0
+    for id, listing in pairs(lot.listings or {}) do
+        if listing.ended then
+            credit(lot, listing.quantity, listing.price)
+            units = units + listing.quantity
+            lot.listings[id] = nil
+        end
+    end
+    if units > 0 then refresh() end
+    return units
+end
+
 function NS.CloseFlipLedger()
     selected, buying, sellLot, submission = nil, nil, nil, nil
 end

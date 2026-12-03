@@ -27,7 +27,7 @@ The implementation will run the whole ticket continuously: all nine professions,
 3. Item sources for every auction commodity with at least 20 units sold per day.
 4. Full Wowhead loot tables and spawn data for NPCs discovered through those item sources.
 5. A merged `drops.json` that uses Wowhead records where available and vanilla records only as fallback.
-6. `python3 ahgold/ahgold.py export --extras`, using the new generated files. Plain `export` writes prices and flip levels only since the Farm and Craft tabs were parked on 2026-12-03.
+6. `python3 ahgold/ahgold.py export --extras`, using the new generated files. Since the Farm and Craft tabs were parked on 2026-12-03, `export` writes prices and flip levels only on a fresh setup or after `export --no-extras`. `export --extras` is remembered, so later plain exports, including the hourly timer, keep writing farm and recipe data.
 7. Offline parser and merge tests using the supplied real fixtures.
 
 ### Out of scope
@@ -81,10 +81,10 @@ Own joins, calculations, confidence metadata, and vanilla fallback merging.
 Orchestrate the full pipeline in order:
 
 1. Load the current market snapshot and tk.gg recipes through the existing cache-aware helpers.
-2. Fetch and parse all nine profession lists.
+2. Fetch and parse the zone list, then all nine profession lists. A missing zone list stops the run here.
 3. Fetch recipe tooltips and required detail pages, then write `recipe_skill.json` and `recipe_unmatched.json`.
 4. Select eligible commodities and write `item_sources.json`.
-5. Fetch and parse the zone list and discovered NPC pages.
+5. Fetch and parse the discovered NPC pages.
 6. Build the vanilla fallback dataset, merge Wowhead records, and write `drops.json`.
 7. Write `wowhead_report.json` with counts, cache use, stale responses, parse issues, unmatched recipes, and failed URLs.
 
@@ -224,7 +224,7 @@ Keep the existing fields and two-element rows:
       "zone": "Arathi Highlands",
       "spawns": 0,
       "respawn": 0,
-      "loot": [[7068, 0.14192316]],
+      "loot": [[7068, 0.14192368]],
       "skin": []
     }
   ],
@@ -268,7 +268,7 @@ The implementation must verify generated Craft rows for all nine professions. Fi
 - A malformed required page produces a specific parse issue with its URL and entity id.
 - An incomplete entity phase saves recoverable results to `*.partial.json`. Published outputs survive and the command reports incomplete coverage with a nonzero exit. Required profession lists and spell tooltips still gate recipe publication.
 - A partially completed crawl remains resumable through its raw cache.
-- Any unresolved required URL or unmatched tk.gg recipe appears in `wowhead_report.json`.
+- Any unresolved required URL appears in `wowhead_report.json`. Unmatched tk.gg recipes are counted there and listed one by one in `recipe_unmatched.json`.
 - Fetch or parse failures that make a required phase incomplete produce a nonzero exit.
 - Unmatched recipes alone do not invalidate parsed Wowhead data, but they prevent the ticket from being called complete until reviewed against the acceptance criteria.
 

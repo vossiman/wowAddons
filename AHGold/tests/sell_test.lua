@@ -540,13 +540,13 @@ end)
 check("Prices from another market block posting and flips", function()
     NS.Data = function() return { faction = "Horde", region = "eu", ruleset = "PvP", flips = { flipRow(1, "Cheap now", 400) } } end
     GetMoney = function() return 200000 end
-    local faction, subzone, region, pvp = "Horde", "", 3, true
+    local faction, subzone, region, pvp, hardcore = "Horde", "", 3, true, false
     UnitFactionGroup = function() return faction end
     GetSubZoneText = function() return subzone end
     GetCurrentRegion = function() return region end
     C_Map = { GetAreaInfo = function(area) return area == 35 and "Booty Bay" or "Elsewhere" end }
-    Enum.GameRule = { PvPRuleset = 1, RPRuleset = 2 }
-    C_GameRules = { IsGameRuleActive = function(rule) return rule == 1 and pvp end }
+    Enum.GameRule = { PvPRuleset = 1, RPRuleset = 2, HardcoreRuleset = 3 }
+    C_GameRules = { IsGameRuleActive = function(rule) return (rule == 1 and pvp) or (rule == 3 and hardcore) end }
     local function blocked(reason)
         local ok, stop = sellAction()()
         equal(false, ok, "post result")
@@ -564,9 +564,64 @@ check("Prices from another market block posting and flips", function()
     faction, subzone = "Horde", "Booty Bay"; blocked("Horde auction house")
     subzone, region = "", 1; blocked("EU region")
     region, pvp = 3, false; blocked("PvP realms, this one is PvE")
-    equal(1, state.postCalls, "only the matching market posted")
+    -- Hardcore is its own market, and an export of a group nobody could name matches no character.
+    local export = NS.Data()
+    NS.Data = function() export.ruleset = "PvE"; return export end
+    equal(true, sellAction()(), "a PvE export posts on a PvE character")
+    hardcore = true; blocked("PvE realms, this one is HC")
+    hardcore = false
+    NS.Data = function() export.ruleset = "unknown"; return export end
+    blocked("unknown realms")
+    NS.Data = function() export.ruleset = "PvP"; return export end
+    pvp = true
+    equal(2, state.postCalls, "only the matching markets posted")
+    -- A lot bought at the faction house is not listed from the neutral one.
+    AHGoldDB.flipBooks = {[UnitGUID("player")]={ {id=101, name="Turtle Scale", quantity=3, total=900, target=500, listings={}, bought=0} }}
+    local drafted = 0
+    local sell = AuctionHouseFrame.CommoditiesSellFrame
+    local setQuantity = sell.QuantityInput.SetQuantity
+    sell.QuantityInput.SetQuantity = function(...) drafted = drafted + 1; return setQuantity(...) end
+    subzone = "Booty Bay"
+    NS.Tabs.Backlog()[1].action()
+    equal(0, drafted, "no resale draft at the neutral house")
+    equal(true, (messages[#messages] or ""):find("not listing here", 1, true) ~= nil)
+    subzone = ""
+    NS.Tabs.Backlog()[1].action()
+    equal(1, drafted, "resale draft at the lot's own house")
+    sell.QuantityInput.SetQuantity = setQuantity
+    -- A scan made at the neutral house says nothing about the faction house.
+    local clock = 900000
+    GetTime = function() return clock end
+    subzone = "Booty Bay"
+    NS.AuctionatorScanned({ { itemKey = { itemID = 1 }, minPrice = 300, totalQuantity = 4 } })
+    subzone = ""
+    local rows = NS.Tabs.Flip()
+    equal(nil, rows[1].left:find("(scan)", 1, true), "the neutral scan is not used at the faction house")
+    NS.AuctionatorScanned({ { itemKey = { itemID = 1 }, minPrice = 300, totalQuantity = 4 } })
+    equal(true, NS.Tabs.Flip()[1].left:find("(scan)", 1, true) ~= nil, "a scan at this house is used")
+    clock = clock + 4000
     UnitFactionGroup, GetSubZoneText, GetCurrentRegion, C_Map, C_GameRules, Enum.GameRule = nil, nil, nil, nil, nil, nil
     NS.Data = function() return nil end
+end)
+
+check("An auction that ended offline is settled as sold by the owner", function()
+    local lot = {id=101, name="Turtle Scale", quantity=4, total=1200, target=500, sold=1, proceeds=450,
+                 listings={[7] = {quantity=2, price=480, ended=true}, [8] = {quantity=1, price=500}}, bought=0}
+    AHGoldDB.flipBooks = {[UnitGUID("player")]={ lot }}
+    local rows, header = NS.Tabs.Backlog()
+    equal(true, rows[1].tip:find("/ahg sold", 1, true) ~= nil, "the lot explains how to settle it")
+    equal(true, header:find("Sold 1 units", 1, true) ~= nil, header)
+    SlashCmdList.AHGOLD("backlog")
+    SlashCmdList.AHGOLD("sold")
+    equal(3, lot.sold)
+    equal(450 + 2 * 480, lot.proceeds, "credited at the listed price")
+    equal(nil, lot.listings[7])
+    equal(1, lot.listings[8].quantity, "a live auction is untouched")
+    equal(0, NS.FlipEnded(lot))
+    SlashCmdList.AHGOLD("sold")
+    equal(true, (messages[#messages] or ""):find("select a Backlog lot", 1, true) ~= nil, "nothing left to settle")
+    equal(3, lot.sold)
+    AHGoldDB.flipBooks = nil
 end)
 
 check("/ahg backlog asks the game for the current owned auctions", function()

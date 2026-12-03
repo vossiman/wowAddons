@@ -76,6 +76,11 @@ def market(house, max_age_s=1800):
             rejected += 1
             continue
         row = {key: whole(value) for key, value in zip(d["f"], values)}
+        # A missing price is a normal null. A price that is present but not a whole number is a broken feed.
+        if any(raw is not None and whole(raw) is None
+               for key, raw in zip(d["f"], values) if key in ("ask", "vol24", "depth5")):
+            rejected += 1
+            continue
         row.update(id=it["id"], name=it["name"], cls=it.get("cls"), sub=it.get("sub"), lvl=whole(it.get("lvl")) or 0,
                    commodity=it.get("nc") != 1, sell=whole(it.get("sell")) or 0, q=it.get("q"),
                    s=hourly[0] and [whole(p) for p in hourly[0]], v=hourly[1] and [whole(p) for p in hourly[1]])
@@ -137,12 +142,14 @@ def store_hours(db, house, snapshot_ms, rows):
             continue
         sold = r.get("v") or []
         for i, ask in enumerate(r["s"]):
-            if ask and ask > 0:
+            units = sold[i] if i < len(sold) else None
+            # A sold-out hour has no lowest price but may have sales, which the volume gate needs.
+            if ask or units:
                 h = now - (len(r["s"]) - 1 - i)
-                points.append((house, r["id"], h, ask, sold[i] if i < len(sold) else None,
-                               r.get("depth5") if h == now else None))
-    db.executemany("INSERT INTO hour VALUES (?,?,?,?,?,?) ON CONFLICT(house, id, h) DO UPDATE SET ask = excluded.ask,"
-                   " sold = COALESCE(excluded.sold, sold), depth = COALESCE(excluded.depth, depth)", points)
+                points.append((house, r["id"], h, ask or None, units, r.get("depth5") if h == now else None))
+    db.executemany("INSERT INTO hour VALUES (?,?,?,?,?,?) ON CONFLICT(house, id, h) DO UPDATE SET"
+                   " ask = COALESCE(excluded.ask, ask), sold = COALESCE(excluded.sold, sold),"
+                   " depth = COALESCE(excluded.depth, depth)", points)
     db.execute("DELETE FROM hour WHERE house = ? AND h < ?", (house, now - 31 * 24))
     return len(points)
 
@@ -154,13 +161,19 @@ def local_series(db, house, item_id):
             "depth5": [r[3] for r in rows]}
 
 
+def week_of(snapshot_ms):
+    """The stored hour keys one week covers: the 168 hours that end with the snapshot's own hour."""
+    now = round(snapshot_ms / HOUR_MS)
+    return now - 167, now
+
+
 def history_source(db, house, snapshot_ms, deadline):
     """Serves hourly prices from the local store and backfills an item from the API once, while time allows."""
-    week_start = round(snapshot_ms / HOUR_MS) - 7 * 24
+    first, last = week_of(snapshot_ms)
 
     def history(item_id):
-        have = db.execute("SELECT COUNT(*) FROM hour WHERE house = ? AND id = ? AND h >= ?",
-                          (house, item_id, week_start)).fetchone()[0]
+        have = db.execute("SELECT COUNT(ask) FROM hour WHERE house = ? AND id = ? AND h BETWEEN ? AND ?",
+                          (house, item_id, first, last)).fetchone()[0]
         if have < 96:
             if time.monotonic() >= deadline:
                 raise TimeoutError("history backfill budget spent")
@@ -169,9 +182,9 @@ def history_source(db, house, snapshot_ms, deadline):
             # Hours already stored from a market row lack depth. The item history supplies it.
             db.executemany("INSERT INTO hour VALUES (?,?,?,?,?,?) ON CONFLICT(house, id, h) DO UPDATE SET"
                            " sold = COALESCE(sold, excluded.sold), depth = COALESCE(depth, excluded.depth)",
-                           [(house, item_id, round(t / HOUR_MS), ask, whole(sold), whole(d))
+                           [(house, item_id, round(t / HOUR_MS), whole(ask) or None, whole(sold), whole(d))
                             for t, ask, sold, d in zip(series["t"], series["ask"], series["sold"], depth)
-                            if whole(t) and whole(ask)])
+                            if whole(t) and (whole(ask) or whole(sold))])
             db.commit()
         return {"series": local_series(db, house, item_id)}
     return history
@@ -195,19 +208,20 @@ def backtest_rule(points, hold_hours=FLIP_HOLD_HOURS):
     last = points[-1][0] if points else 0
     for i, (h, ask, _, depth) in enumerate(points):
         # As in the export, the week and the day both end with the signal hour itself.
-        week = [p for p in points[max(0, i - 167):i + 1] if p[0] > h - 168]
-        day = [p for p in week if p[0] > h - 24]
-        # A position needs its whole holding period inside the stored history.
-        if len(week) < 96 or len(day) < 18 or h + hold_hours > last:
+        stored = [p for p in points[max(0, i - 167):i + 1] if p[0] > h - 168]
+        week = [p for p in stored if p[1]]
+        asks = [p[1] for p in week if p[0] > h - 24]
+        # A signal needs a price in its own hour, and a position needs its whole holding period in the store.
+        if not ask or len(week) < 96 or len(asks) < 18 or h + hold_hours > last:
             continue
         tested.add(h)
-        asks = [p[1] for p in day]
-        if h < free_at or statistics.median(asks) < 100 or sum(p[2] or 0 for p in day) < 100:
+        if (h < free_at or statistics.median(asks) < 100
+                or sum(p[2] or 0 for p in stored if p[0] > h - 24) < 100):
             continue
         _, target, ceiling, _, support = flip_levels([(p[1], p[2]) for p in week], asks)
         if ceiling <= 0 or ask > ceiling or support < len(week) / 5:
             continue
-        ahead = [p for p in points[i + 1:i + 1 + hold_hours] if p[0] - h <= hold_hours]
+        ahead = [p for p in points[i + 1:i + 1 + hold_hours] if p[0] - h <= hold_hours and p[1]]
         # A sale needs units sold in the same hour the lowest price stood at or above the target.
         sale = next((p for p in ahead if p[1] >= target and (p[2] or 0) > 0), None)
         if not sale and (not ahead or ahead[-1][0] - h < hold_hours * 0.9):
@@ -382,11 +396,12 @@ def flip_shortlist(rows, snapshot_ms, history, *, charts=None):
     flips, missed = [], 0
     candidates = sorted((r for r in rows if flip_candidate(r)),
                         key=lambda r: (-(r.get("value24") or r["vol24"] * r["ask"]), r["id"]))
+    first, last = week_of(snapshot_ms)
     for row in candidates:
         try:
             series = history(row["id"])["series"]
             hours = [(ask, sold or 0) for t, ask, sold in zip(series["t"], series["ask"], series["sold"])
-                     if snapshot_ms - 7 * DAY_MS <= t < snapshot_ms and ask and ask > 0]
+                     if first <= round(t / HOUR_MS) <= last and ask and ask > 0]
         except (OSError, HTTPException, EOFError, zlib.error, ValueError, KeyError, TypeError):
             missed += 1
             continue
@@ -438,7 +453,8 @@ def cmd_export(args):
         Path(args.addons), args.house, house["snapshot"], rows, drops, recipes, skills,
         faction, args.kph, flips=flips, flip_misses=missed, charts=charts,
         identity=dict(region=house["region"], faction=house["faction"].capitalize(),
-                      ruleset={1: "PvP", 2: "PvE", 4: "RP", 5: "RPPvP"}.get(house.get("grp"), "")))
+                      # An unrecognised group gets a name no character matches, so the addon refuses to trade on it.
+                      ruleset={1: "PvP", 2: "PvE", 4: "RP", 5: "RPPvP"}.get(house.get("grp"), "unknown")))
     print(f"{prices} prices and {len(flips)} flip goods ({missed} without history yet), "
           f"{farms} farm spots, {crafts} recipes written to {target}")
 

@@ -29,6 +29,17 @@ class ExportTests(unittest.TestCase):
             text = (target / "Data.lua").read_text()
             self.assertIn('{1,"Na\\"me",2,2.5},', text)
             self.assertIn('house = "te\\"st",', text)
+            # The whole file must load as Lua: one stray brace leaves the addon without any data.
+            self.assertIn('[1]={100,100,200,0,1},', text)
+            import shutil
+            import subprocess
+            if shutil.which("texlua"):
+                script = Path(output) / "load.lua"
+                script.write_text('local f = assert(loadfile(arg[1])) f() assert(AHGoldData.prices[1][1] == 100)')
+                subprocess.run(["texlua", str(script), str(target / "Data.lua")], check=True)
+            with self.assertRaises(ValueError):
+                write_addon(Path(output), "test", 0, [dict(row, sell=0)], {"mobs": [], "items": {}},
+                            {"recipes": [], "vendor": {}}, {}, "H", 80, identity={"region = {": "eu"})
 
     def test_flip_history_exports_last_24_samples_and_preserves_gaps(self):
         row = dict(id=1, ask=100, sell=0, vol24=200, commodity=True, s=[999, None, 0, -1] + [100]*21)
