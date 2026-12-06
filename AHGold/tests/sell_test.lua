@@ -31,6 +31,7 @@ local function resetState()
         C_AuctionHouse.MakeItemKey = function(id) return { itemID = id } end
         C_AuctionHouse.HasFullCommoditySearchResults = nil
         C_AuctionHouse.RequestMoreCommoditySearchResults = nil
+        C_AuctionHouse.HasSearchResults = nil
     end
 end
 
@@ -430,8 +431,15 @@ check("Flip opens a live search for the clicked row", function()
     events.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
     local _, unavailable = NS.Tabs.Flip()
     equal(true, unavailable:find("No matching live price", 1, true) ~= nil)
+    -- The browse answer alone gives a price but no stock count: the verdict waits, and the ladder is requested.
+    price = 400
+    local waiting = NS.Tabs.Flip()[1]
+    equal(true, waiting.verdict:find("CHECKING", 1, true) ~= nil, waiting.verdict)
+    equal(4371, state.searches[1], "Search fetched the price ladder")
     for _, quote in ipairs({ {421, "DON’T BUY"}, {420, "BUY"}, {355, "BUY"} }) do
         price = quote[1]
+        state.ladder = { { price, 100 } }
+        events.COMMODITY_SEARCH_RESULTS_UPDATED(4371)
         local rows, header, plan = NS.Tabs.Flip()
         local units = price <= 420 and math.floor(2500 / price) or 0 -- a quarter of the 1g wallet
         equal(tostring(units), cellOf(rows[1], "Quantity"))
@@ -1019,6 +1027,102 @@ check("The bank is read when its slots arrive, and ended auctions are not counte
     AHGoldDB.flipBooks = {[UnitGUID("player")]={ lot }}
     equal("1, 2 ended", cellOf(NS.Tabs.Backlog()[1], "Listed"))
     AHGoldDB.flipBooks = nil
+end)
+
+check("Post waits for a ladder that is still arriving, and an unanswered search is not an empty market", function()
+    local clock = 9000000
+    GetTime = function() return clock end
+    state.sold = 31818
+    -- Only the first page is in: 13 cheap units. The real level may be on the next page.
+    C_AuctionHouse.HasFullCommoditySearchResults = function() return false end
+    C_AuctionHouse.RequestMoreCommoditySearchResults = function() end
+    state.ladder = { { 102, 13 } }
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
+    local row = NS.Tabs.Sell()[1]
+    local ok, stop = row.action()
+    equal(false, ok)
+    equal(true, stop)
+    equal(0, state.postCalls, "no post from an unsettled ladder")
+    equal(true, (messages[#messages] or ""):find("still arriving", 1, true) ~= nil)
+    -- The next page shows the block at 115: now the level is proven even though more pages follow.
+    state.ladder = { { 102, 13 }, { 115, 8331 } }
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
+    equal(true, NS.Tabs.Sell()[1].action())
+    equal(115, state.lastUnitPrice)
+    -- An update that fires before the client holds the answer is not "nobody sells it".
+    clock = clock + 1000
+    C_AuctionHouse.HasFullCommoditySearchResults = nil
+    C_AuctionHouse.HasSearchResults = function() return false end
+    state.ladder = {}
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
+    row = NS.Tabs.Sell()[1]
+    equal(nil, row.verdict:find("NO LISTINGS", 1, true), row.verdict)
+    equal(false, (row.action()))
+    equal(101, state.searches[#state.searches], "the lookup is retried")
+    -- A real empty answer shows as such.
+    C_AuctionHouse.HasSearchResults = function() return true end
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
+    row = NS.Tabs.Sell()[1]
+    equal(true, row.verdict:find("NO LISTINGS", 1, true) ~= nil, row.verdict)
+    -- A ladder longer than the local limit is not whole.
+    C_AuctionHouse.HasSearchResults = nil
+    C_AuctionHouse.GetNumCommoditySearchResults = function() return 2001 end
+    C_AuctionHouse.GetCommoditySearchResultInfo = function(_, i) return { unitPrice = 100 + i, quantity = 1 } end
+    clock = clock + 1000
+    NS.Data = function() return { flips = { flipRow(101, "Long ladder", 100, 5000, 6000) } } end
+    AHGoldDB.flipBooks = {[UnitGUID("player")]={ {id=101, name="Lot", quantity=1, total=100, target=6000, listings={}, bought=0, house="Horde"} }}
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
+    equal(true, cellOf(NS.Tabs.Backlog()[1], "Cheaper stock ahead"):find("over 2000 units", 1, true) ~= nil,
+        cellOf(NS.Tabs.Backlog()[1], "Cheaper stock ahead"))
+    AHGoldDB.flipBooks = nil
+    NS.Data = function() return nil end
+    GetTime = os.clock
+end)
+
+check("A provisional hold still fetches its live price, own auctions are not buyable, the outlook names its price", function()
+    local clock = 9500000
+    GetTime = function() return clock end
+    GetMoney = function() return 200000 end
+    NS.Safe = function(v) return v end
+    -- Snapshot price 100 under a ceiling of 120 draws HOLD, but nobody has looked at live prices yet.
+    NS.Data = function() return { flips = { flipRow(101, "Held on paper", 100, 120, 150) } } end
+    SlashCmdList.AHGOLD("sell")
+    local row = NS.Tabs.Sell()[1]
+    equal(true, row.hold)
+    equal(false, row.holdLive)
+    clickPostNext()
+    equal(101, state.searches[1], "Post next asked for the live price")
+    equal(0, state.postCalls)
+    -- Live it is 200, above the ceiling: no hold, and the batch posts.
+    state.ladder = { { 200, 500 } }
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
+    clickPostNext()
+    equal(1, state.postCalls)
+    equal(200, state.lastUnitPrice)
+    -- A flip whose cheapest step is all your own stock: nothing to buy there.
+    NS.Data = function() return { flips = { flipRow(7, "Own stock", 400) } } end
+    AuctionHouseFrameDisplayMode = { Buy = "Buy" }
+    AuctionHouseFrame.SetDisplayMode = function() end
+    AuctionHouseFrame.SetSearchText = function() end
+    AuctionHouseFrame.SearchBar = { StartSearch = function() end }
+    NS.Tabs.Flip()[1].action()
+    state.ladder = { { 400, 10, 10 }, { 450, 1805 } }
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(7)
+    row = NS.Tabs.Flip()[1]
+    equal(true, row.verdict:find("DON", 1, true) ~= nil, row.verdict)
+    equal(true, cellOf(row, "Price now"):find("450", 1, true) ~= nil, "the first price someone else sells at")
+    NS.ClearFlipSearch()
+    -- The outlook warning is about the snapshot price: a 24h guess of 330 is above the snapshot 300.
+    local rising = flipRow(8, "Rising", 300)
+    rising[18] = 330
+    NS.ValidForecast = function() return true end
+    NS.Data = function() return { flips = { rising } } end
+    equal(nil, NS.Tabs.Flip()[1].note:find("similar dips", 1, true))
+    rising[18] = 250
+    equal(true, NS.Tabs.Flip()[1].note:find("At the snapshot price of 300, similar dips were still near 250", 1, true) ~= nil,
+        NS.Tabs.Flip()[1].note)
+    NS.Data = function() return nil end
+    GetTime = os.clock
 end)
 
 check("/ahg backlog asks the game for the current owned auctions", function()

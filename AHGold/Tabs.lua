@@ -216,6 +216,8 @@ end
 function NS.FlipBrowseUpdated()
     if not searchedItem then return false end
     browseReady, browseFailed, bookReady = true, false, false
+    -- The browse answer has one summary price. The verdict needs the item's whole price ladder.
+    if NS.RequestBook then NS.RequestBook(searchedItem) end
     return true
 end
 
@@ -250,7 +252,10 @@ function NS.CaptureBook(id)
         tiers[#tiers + 1] = { tier.unitPrice, math.max(tier.quantity - (tier.numOwnerItems or 0), 0) }
     end
     -- The game sends the ladder in pages. Until the last one is in, counts above the loaded prices are unknown.
-    local whole = not ah.HasFullCommoditySearchResults or ah.HasFullCommoditySearchResults(id)
+    local reported = ah.GetNumCommoditySearchResults(id) or 0
+    -- An update can fire before the client holds the answer. That is not an empty market: leave it to a retry.
+    if #tiers == 0 and ah.HasSearchResults and ah.MakeItemKey and not ah.HasSearchResults(ah.MakeItemKey(id)) then return end
+    local whole = (not ah.HasFullCommoditySearchResults or ah.HasFullCommoditySearchResults(id)) and #tiers == reported
     books[id] = { t = GetTime(), house = currentHouse(), tiers = tiers, whole = whole and true or false }
     if not whole and #tiers < BOOK_MAX_TIERS and ah.RequestMoreCommoditySearchResults then
         ah.RequestMoreCommoditySearchResults(id)
@@ -355,12 +360,25 @@ local function postLevel(book, soldPerDay)
     local allowance = math.floor((soldPerDay or 0) / QUARTER_HOURS_PER_DAY)
     local lowest = book.tiers[1][1]
     local price, ahead, below = lowest, 0, 0
+    -- With pages of the ladder still arriving, the level is only settled once a loaded step ends the walk.
+    local settled = book.whole
     for _, tier in ipairs(book.tiers) do
-        if below > allowance or tier[1] > lowest * MAX_CLIMB then break end
+        if below > allowance or tier[1] > lowest * MAX_CLIMB then
+            settled = true
+            break
+        end
         price, ahead = tier[1], below
         below = below + tier[2]
     end
-    return price, ahead
+    -- Later pages only add dearer steps. Once the loaded stock exceeds the allowance, none of them can be chosen.
+    return price, ahead, settled or below > allowance
+end
+
+-- The cheapest step that holds stock of other sellers. Own auctions cannot be bought.
+local function firstBuyable(book)
+    for _, tier in ipairs(book.tiers) do
+        if tier[2] > 0 then return tier[1], tier[2] end
+    end
 end
 
 function NS.Tabs.Sell()
@@ -405,10 +423,14 @@ function NS.Tabs.Sell()
             else
                 if hold then
                     local under = math.floor((1 - lowest / f[7]) * 100 + 0.5)
-                    row.hold = true
+                    row.hold, row.holdLive = true, source == "live"
                     row.verdict = AMBER .. "HOLD|r  " .. under .. "% under its normal price"
                     row.right = AMBER .. "hold|r  " .. NS.Money(lowest) .. ", normal " .. NS.Money(f[7]) .. where
                     row.note = "The price is in a dip that the Flip tab would buy. Wait, or Post anyway."
+                elseif nothingListed(id) then
+                    row.verdict = AMBER .. "NO LISTINGS|r  set its price by hand"
+                    row.right = AMBER .. "nobody is selling it|r" .. where
+                    row.note = "The auction house has none on sale, so there is no price to match. Use the game's own Sell tab."
                 else
                     row.verdict = GREEN .. "SELL|r  " .. NS.Money(price) .. " each"
                     row.right = NS.Money(price) .. " each = " .. NS.Money(price * count) .. where
@@ -430,7 +452,10 @@ function NS.Tabs.Sell()
                             return postFailed("no live price for " .. name .. ": open the auction house and click Post again", true)
                         end
                         -- The row was drawn from an earlier price. The rules are checked again on the price used now.
-                        local unit = postLevel(ladder, p[P.SOLD])
+                        local unit, _, settled = postLevel(ladder, p[P.SOLD])
+                        if not settled then
+                            return postFailed("the prices of " .. name .. " are still arriving, click Post again", true)
+                        end
                         if p[P.VENDOR] >= unit * NS.CUT then
                             return postFailed(name .. " is worth more at a vendor now")
                         end
@@ -509,12 +534,12 @@ function NS.Tabs.Flip()
     if searchedItem and box and box.GetSearchString and box:GetSearchString() ~= searchedName then
         NS.ClearFlipSearch()
     end
-    if searchedItem and bookReady and ahOpen() and C_AuctionHouse.GetCommoditySearchResultInfo then
-        local first = C_AuctionHouse.GetCommoditySearchResultInfo(searchedItem, 1)
-        if first and first.unitPrice and first.unitPrice > 0 and first.quantity and first.quantity > 0 then
-            liveAsk, available = first.unitPrice, first.quantity
-        end
+    local searchedBook = searchedItem and ahOpen() and liveBook(searchedItem) or nil
+    if searchedBook then
+        liveAsk, available = firstBuyable(searchedBook)
     elseif searchedItem and browseReady and ahOpen() and C_AuctionHouse.GetBrowseResults then
+        -- No ladder yet: ask again in case the first request met a busy auction house.
+        NS.RequestBook(searchedItem)
         for _, result in ipairs(C_AuctionHouse.GetBrowseResults() or {}) do
             if result.itemKey and result.itemKey.itemID == searchedItem and result.totalQuantity ~= 0
                     and result.minPrice and result.minPrice > 0 then
@@ -579,10 +604,12 @@ function NS.Tabs.Flip()
                     -- The average is fine, so say what really stopped it.
                     verdictLine = verdict .. (orderVerdict == "CHECK TIERS" and "  the price steps of this order could not be checked"
                         or ("  part of this order costs more than " .. NS.Money(ceiling) .. " each"))
-                elseif book and not counted and not slow then
-                    verdict = GREY .. "LOADING|r"
+                elseif not counted and not slow then
+                    -- A summary price alone says nothing about the stock below the resale target.
+                    verdict = GREY .. (book and "LOADING|r" or "CHECKING|r")
                     label = verdict .. "  " .. name
-                    verdictLine = verdict .. "  the price ladder is still arriving"
+                    verdictLine = verdict .. (book and "  the price ladder is still arriving"
+                        or "  counting the cheaper stock, or click the item in the auction list")
                 elseif slow then
                     verdictLine = verdict .. string.format("  %d cheaper units ahead, about %.1f days of sales", ahead, waitDays)
                 else
@@ -607,8 +634,10 @@ function NS.Tabs.Flip()
         end
         -- One warning, and only when history says a dip like this one stayed low for a day.
         local note = "Profit assumes every unit sells at the target, after the 5% cut."
-        if NS.ValidForecast(f, 16, 21) and f[18] < effective then
-            note = AMBER .. string.format("Similar dips were still near %s a day later (%d cases).|r ", NS.Money(f[18]), f[16]) .. note
+        -- The outlook was built for the snapshot price, so it is judged against that price and says so.
+        if NS.ValidForecast(f, 16, 21) and f[18] < ask then
+            note = AMBER .. string.format("At the snapshot price of %s, similar dips were still near %s a day later (%d cases).|r ",
+                NS.Money(ask), NS.Money(f[18]), f[16]) .. note
         end
         local queue = "search to see"
         if ahead then
@@ -721,7 +750,8 @@ function NS.Tabs.Backlog()
         local book = lot.target and liveBook(lot.id)
         local queue = "select to check"
         if book then
-            queue = string.format("%d units, lowest %s", unitsBelow(book, lot.target), NS.Money(book.tiers[1][1]))
+            queue = string.format(knowsBelow(book, lot.target) and "%d units, lowest %s" or "over %d units, lowest %s",
+                unitsBelow(book, lot.target), NS.Money(book.tiers[1][1]))
         end
         rows[#rows + 1] = {
             key = lot, itemID = lot.id, title = lot.name, history = lot.historyVersion == 2 and lot.history, forecast = lot.forecast,

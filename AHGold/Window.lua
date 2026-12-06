@@ -109,7 +109,9 @@ local postNext = button("Post next", 90, function()
     local attempted = false
     for _, row in ipairs(rows) do
         -- A good on hold is only posted by its own Post button, never by the batch.
-        if row.action and not row.hold then
+        -- Only a hold confirmed by live prices is skipped. A provisional one still fetches its price,
+        -- and the row's own check then keeps the batch from selling into a dip.
+        if row.action and not (row.hold and row.holdLive) then
             attempted = true
             local handled, stop = row.action(true)
             if handled or stop then return end
@@ -447,7 +449,7 @@ win:SetScript("OnShow", function()
         -- Scan and snapshot prices expire by the clock, so an open Flip list is rebuilt every minute.
         if C_Timer and C_Timer.NewTicker then
             C_Timer.NewTicker(60, function()
-                if win:IsShown() and (view == "Flip" or view == "Sell") then Refresh() end
+                if win:IsShown() and (view == "Flip" or view == "Sell" or view == "Backlog") then Refresh() end
             end)
         end
         local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
