@@ -23,10 +23,11 @@ class FlipTests(unittest.TestCase):
         charts = {}
         flips, misses = cli.flip_shortlist(rows, snapshot, lambda _: history, charts=charts)
         self.assertEqual(charts[4371], [400]*23 + [390])
+        # The last 45 hours at 400 pull the target down to 400, though the week and the day sit at 500.
         # A good priced above its ceiling stays in the export: a later scan in game may find it cheaper.
         self.assertEqual(([f[:10] for f in flips], misses),
-                         ([[4371, "Bronze Tube", 390, 400, 400, 500, 500, 800, 122, 167],
-                           [1, "Bronze Tube", 401, 400, 400, 500, 500, 800, 122, 167]], 0))
+                         ([[4371, "Bronze Tube", 390, 345, 345, 400, 500, 800, 167, 167],
+                           [1, "Bronze Tube", 401, 345, 345, 400, 500, 800, 167, 167]], 0))
         # The week is the 168 stored hours that end with the snapshot's own hour, as in the backtest.
         self.assertEqual(cli.week_of(snapshot), (100 * 24 - 167, 100 * 24))
         # A hole in the timestamped history stays at that hour; a future price cannot fill it.
@@ -114,6 +115,14 @@ class FlipTests(unittest.TestCase):
         tease = [(201, 500, 0, 30)] + [(h, 380, 5, 30) for h in range(202, 260)]
         self.assertEqual(cli.backtest_rule(calm + dip + tease)[0][0]["filled"], False)
         self.assertEqual(cli.backtest_rule(calm + [(200, 440, 10, 30)] + recovery)[0], [], "above the ceiling: no trade")
+        # A three-day slide pulls the target to that slide's median, even when the last day bounced back.
+        slide = ([(h, 600, 10, 30) for h in range(128)] + [(h, 450, 10, 30) for h in range(128, 177)]
+                 + [(h, 520, 10, 30) for h in range(177, 200)])
+        bounce = [(h, 450, 10, 30) for h in range(201, 260)]
+        late = lambda trades: [(t["h"], t["filled"], round(t["ret"], 4)) for t in trades if t["h"] >= 200]
+        self.assertEqual(late(cli.backtest_rule(slide + dip + bounce)[0]), [], "the old 500 target would buy at 400")
+        cheap = cli.backtest_rule(slide + [(200, 300, 10, 30)] + bounce)[0]
+        self.assertEqual(late(cheap), [(200, True, round(400 * 0.95 / 300 - 1, 4))])
         quiet = [(h, 500, 2, 30) for h in range(200)]
         self.assertEqual(cli.backtest_rule(quiet + dip + recovery)[0], [], "under 100 sold a day: no trade")
         # A signal without a full holding period of later prices is left open, not settled early.
