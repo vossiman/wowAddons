@@ -65,8 +65,7 @@ AccuracySec=5s
 WantedBy=timers.target default.target
 EOF
 systemctl --user daemon-reload
-# reenable: a changed [Install] section only takes effect when the links are made again.
-systemctl --user reenable ahgold.timer ahgold-auctionator.timer
-systemctl --user start ahgold.timer ahgold-auctionator.timer
+# enable adds the links a changed [Install] section asks for and keeps any the owner added by hand.
+systemctl --user enable --now ahgold.timer ahgold-auctionator.timer
 python3 "$repo/ahgold/ahgold.py" export
 echo "AHGold linked from $repo/AHGold, timer runs at minute 32 of every hour."
