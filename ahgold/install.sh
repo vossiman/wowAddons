@@ -36,7 +36,9 @@ OnCalendar=*:32
 Persistent=true
 
 [Install]
-WantedBy=timers.target
+# default.target as well: on a machine whose home is unlocked only at login, the user manager starts before
+# the unit files are readable, and the login hook that reloads it starts default.target, not timers.target.
+WantedBy=timers.target default.target
 EOF
 cat > "$units/ahgold-auctionator.service" <<EOF
 [Unit]
@@ -58,9 +60,12 @@ OnUnitInactiveSec=1min
 AccuracySec=5s
 
 [Install]
-WantedBy=timers.target
+# default.target as well: on a machine whose home is unlocked only at login, the user manager starts before
+# the unit files are readable, and the login hook that reloads it starts default.target, not timers.target.
+WantedBy=timers.target default.target
 EOF
 systemctl --user daemon-reload
+# enable adds the links a changed [Install] section asks for and keeps any the owner added by hand.
 systemctl --user enable --now ahgold.timer ahgold-auctionator.timer
 python3 "$repo/ahgold/ahgold.py" export
 echo "AHGold linked from $repo/AHGold, timer runs at minute 32 of every hour."
