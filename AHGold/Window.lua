@@ -108,7 +108,8 @@ end
 local postNext = button("Post next", 90, function()
     local attempted = false
     for _, row in ipairs(rows) do
-        if row.action then
+        -- A good on hold is only posted by its own Post button, never by the batch.
+        if row.action and not row.hold then
             attempted = true
             local handled, stop = row.action()
             if handled or stop then return end
@@ -192,6 +193,23 @@ local body = content:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 body:SetJustifyH("LEFT")
 body:SetJustifyV("TOP")
 body:SetSpacing(3)
+-- A trade row shows one verdict line and a two-column table of label and value pairs.
+local verdict = content:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+verdict:SetPoint("TOPLEFT")
+verdict:SetJustifyH("LEFT")
+verdict:SetWordWrap(false)
+local CELL_HEIGHT = 20
+local cells = {}
+local function cell(i)
+    if not cells[i] then
+        local label = content:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        local value = content:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        label:SetJustifyH("LEFT")
+        value:SetJustifyH("RIGHT")
+        cells[i] = { label = label, value = value }
+    end
+    return cells[i]
+end
 
 local lines, view, chosen = {}, nil, nil
 local visible, maxOffset, detailKey = 1, 0, nil
@@ -207,28 +225,60 @@ local function drawDetails(row)
     local width = math.max(80, win:GetWidth() - list:GetWidth() - 12 - 32 - 16 - 22)
     content:SetWidth(width)
     local height = 0
+    local grid = row and row.cells
+    verdict:SetShown(grid and row.verdict ~= nil or false)
+    if grid and row.verdict then
+        verdict:SetWidth(width)
+        verdict:SetText(row.verdict)
+        height = 28
+    end
     local hasGraph = history and #history > 0
     chart:SetShown(hasGraph and true or false)
     legend:SetShown(hasGraph and true or false)
     if hasGraph then
         local f = row.forecast or {}
         local prediction = NS.ValidForecast(f, 12, 20) or NS.ValidForecast(f, 16, 21)
-        legend:SetText("|cff40d4d8Hourly ask|r" .. (prediction and "     |cffffc952Forecast median and middle 50%|r" or "     Forecast unavailable"))
+        legend:SetText("|cff40d4d8Lowest price, last 24h|r" .. (prediction and "     |cffffc952History's guess for +6h and +24h|r" or ""))
+        legend:ClearAllPoints()
+        legend:SetPoint("TOPLEFT", 0, -height)
+        chart:ClearAllPoints()
+        chart:SetPoint("TOPLEFT", 0, -(height + 20))
         chart:SetSize(width, math.min(175, math.max(110, math.floor(win:GetHeight()*0.26))))
         chart:Draw(history, f)
-        height = 32 + chart:GetHeight()
+        height = height + 32 + chart:GetHeight()
+    end
+    local used = 0
+    if grid then
+        local half = math.floor(width / 2)
+        for i, pair in ipairs(grid) do
+            local c, column, line = cell(i), (i - 1) % 2, math.floor((i - 1) / 2)
+            c.label:ClearAllPoints()
+            c.label:SetPoint("TOPLEFT", content, "TOPLEFT", column * half, -(height + line * CELL_HEIGHT))
+            c.value:ClearAllPoints()
+            c.value:SetPoint("TOPRIGHT", content, "TOPLEFT", column * half + half - 18, -(height + line * CELL_HEIGHT))
+            c.label:SetText(pair[1])
+            c.value:SetText(tostring(pair[2]))
+            c.label:Show()
+            c.value:Show()
+            used = i
+        end
+        height = height + math.ceil(#grid / 2) * CELL_HEIGHT + 10
+    end
+    for i = used + 1, #cells do
+        cells[i].label:Hide()
+        cells[i].value:Hide()
     end
     body:ClearAllPoints()
     body:SetPoint("TOPLEFT", 0, -height)
     body:SetWidth(width)
     local text = ""
-    if row then
-        text = row.detailStatus or row.right or ""
-        if view == "Flip" or view == "Backlog" or view == "Sell" then
-            local reference = auctionatorReference(row.itemID)
-            if reference then text = text .. "\n" .. reference end
-        end
-        text = text .. "\n\n" .. (row.tip or "")
+    if grid then
+        -- Under a table only the short note and Auctionator's remembered price remain, in grey.
+        local reference = auctionatorReference(row.itemID)
+        text = (row.note or "") .. (reference and ((row.note and "\n" or "") .. reference) or "")
+        if text ~= "" then text = "|cff999999" .. text:gsub("|r", "|r|cff999999") .. "|r" end
+    elseif row then
+        text = (row.right or "") .. "\n\n" .. (row.tip or "")
     end
     body:SetText(text)
     content:SetHeight(math.max(1, height + body:GetStringHeight() + 8))
@@ -260,6 +310,8 @@ local function makeLine(i)
     line:SetScript("OnClick", function(self)
         if self.row then
             selected[view] = self.row.key or self.row.left
+            -- Selecting a good asks the auction house for its live prices. The table fills in when they arrive.
+            if self.row.onSelect then self.row.onSelect() end
             drawDetails(self.row)
             renderList()
         end
@@ -408,6 +460,7 @@ end
 
 NS.On("PLAYER_MONEY", function() NS.RefreshFlip() end)
 NS.On("BAG_UPDATE_DELAYED", function()
+    NS.BankChanged()
     if current == "Sell" or (current == "Flip" and flipMode == "Backlog") then Refresh() end
 end)
 NS.On("AUCTION_HOUSE_SHOW", function() open("Flip") end)
@@ -419,7 +472,8 @@ local function updateFlipPrices()
 end
 local function updateFlipBook(id)
     NS.FlipBookUpdated(id)
-    NS.RefreshFlip()
+    -- Sell and Backlog show the live price ladder too.
+    if current == "Flip" or current == "Sell" then Refresh() end
 end
 NS.On("COMMODITY_SEARCH_RESULTS_UPDATED", updateFlipBook)
 NS.On("COMMODITY_SEARCH_RESULTS_ADDED", updateFlipBook)

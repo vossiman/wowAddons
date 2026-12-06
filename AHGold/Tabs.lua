@@ -22,10 +22,6 @@ local function postCommodity(entry, unitPrice)
     if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
         return postFailed("the auction house is busy, click again in a moment", true)
     end
-    local age = NS.DataAgeMinutes()
-    if age and age > 90 then
-        return postFailed("price data is over 90 minutes old; /reload for the latest export", true)
-    end
     local location = ItemLocation:CreateFromBagAndSlot(entry.bag, entry.slot)
     if not C_Item.DoesItemExist(location) then
         return postFailed("that item cannot be auctioned")
@@ -69,36 +65,6 @@ local function bagItems()
         end
     end
     return list
-end
-
-function NS.Tabs.Sell()
-    local rows, total = {}, 0
-    for _, entry in ipairs(bagItems()) do
-        local p = NS.Price(entry.id)
-        if p and p[P.COMMODITY] == 1 then
-            local post = math.ceil(p[P.POST] / 100) * 100
-            local row = { itemID = entry.id, key = entry.id, left = string.format("%s x%d", entry.link or entry.id, entry.count), sort = post * entry.count }
-            if p[P.VENDOR] >= post * NS.CUT then
-                row.right = "vendor it: " .. NS.Money(p[P.VENDOR] * entry.count)
-                row.sort = p[P.VENDOR] * entry.count
-            else
-                row.right = string.format("%s each = %s", NS.Money(post), NS.Money(post * entry.count))
-                row.tip = string.format("Lowest now %s, %d sold per day.\nPosts your whole stack for 24 hours.",
-                    NS.Money(p[P.LOW]), p[P.SOLD])
-                row.action, row.actionText = function() return postCommodity(entry, post) end, "Post"
-                total = total + post * entry.count * NS.CUT
-            end
-            rows[#rows + 1] = row
-        end
-    end
-    table.sort(rows, function(a, b) return a.sort > b.sort end)
-    local age = NS.DataAgeMinutes()
-    local header = string.format("Bags %s after cut. Prices %s min old.", NS.Money(total), age or "?")
-    if age and age > 90 then header = header .. " |cffff4040/reload for fresh prices.|r" end
-    if not ahOpen() then header = header .. " Open the auction house to post." end
-    local mismatch = NS.MarketMismatch()
-    if mismatch then header = "|cffff4040Do not post from here: " .. mismatch .. ".|r " .. header end
-    return rows, header
 end
 
 function NS.Tabs.Farm()
@@ -238,6 +204,7 @@ function NS.MarketMismatch()
 end
 
 function NS.FlipBookUpdated(id)
+    if NS.CaptureBook then NS.CaptureBook(id) end
     if id == searchedItem then bookReady = true end
 end
 
@@ -264,6 +231,185 @@ function NS.FlipBrowseStarted(query)
     return false
 end
 
+local GREEN, RED, AMBER, GREY = "|cff65db88", "|cffff6666", "|cffffc952", "|cff999999"
+
+-- The game sends the full price ladder of a commodity after a search. It is kept for five minutes and
+-- only for the auction house it came from.
+local BOOK_FRESH_SECONDS = 300
+local books = {}
+
+function NS.CaptureBook(id)
+    local ah = C_AuctionHouse
+    if not id or not ah.GetNumCommoditySearchResults or not ah.GetCommoditySearchResultInfo then return end
+    local tiers = {}
+    for i = 1, math.min(ah.GetNumCommoditySearchResults(id) or 0, 400) do
+        local tier = ah.GetCommoditySearchResultInfo(id, i)
+        if not tier or not tier.unitPrice or not tier.quantity then break end
+        -- Own auctions are not competition.
+        tiers[#tiers + 1] = { tier.unitPrice, math.max(tier.quantity - (tier.numOwnerItems or 0), 0) }
+    end
+    books[id] = { t = GetTime(), house = currentHouse(), tiers = tiers }
+end
+
+local function liveBook(id)
+    local book = books[id]
+    if book and book.tiers[1] and GetTime() - book.t <= BOOK_FRESH_SECONDS and book.house == currentHouse() then
+        return book
+    end
+end
+
+-- Units other sellers list below a price. They sell before a listing at that price does.
+local function unitsBelow(book, price)
+    local units = 0
+    for _, tier in ipairs(book.tiers) do
+        if tier[1] < price then units = units + tier[2] end
+    end
+    return units
+end
+
+-- Asks the game for a commodity's price ladder. The answer arrives as an event a moment later.
+function NS.RequestBook(id)
+    local ah = C_AuctionHouse
+    if liveBook(id) or not ahOpen() or not ah.SendSearchQuery or not ah.MakeItemKey then return false end
+    if ah.IsThrottledMessageSystemReady and not ah.IsThrottledMessageSystemReady() then return false end
+    ah.SendSearchQuery(ah.MakeItemKey(id), { { sortOrder = 0, reverseSort = false } }, false)
+    return true
+end
+
+-- The bank can only be read while its window is open, so its goods are remembered per character.
+local bankOpen = false
+
+local function scanBank()
+    if not AHGoldDB or not Enum or not Enum.BagIndex then return end
+    local items, slots = {}, 0
+    for tab = 1, 9 do
+        local bag = Enum.BagIndex["CharacterBankTab_" .. tab]
+        for slot = 1, bag and C_Container.GetContainerNumSlots(bag) or 0 do
+            slots = slots + 1
+            local info = C_Container.GetContainerItemInfo(bag, slot)
+            if info and info.itemID and not info.isBound then
+                items[info.itemID] = (items[info.itemID] or 0) + (info.stackCount or 1)
+            end
+        end
+    end
+    -- Right after the window opens the tabs can still report no slots. The last good record is kept then.
+    if slots == 0 then return end
+    AHGoldDB.bank = AHGoldDB.bank or {}
+    AHGoldDB.bank[UnitGUID("player")] = { t = time(), items = items }
+end
+
+NS.On("BANKFRAME_OPENED", function()
+    bankOpen = true
+    scanBank()
+end)
+NS.On("BANKFRAME_CLOSED", function() bankOpen = false end)
+
+function NS.BankChanged()
+    if bankOpen then scanBank() end
+end
+
+-- The price to sell at right now: the live ladder first, then a fresh scan. The hourly snapshot is too
+-- old to post from, so it only fills the display.
+local function sellPrice(id, snapshot)
+    local book = liveBook(id)
+    if book then return book.tiers[1][1], "live", book end
+    if scanMinutes() and scanSeen[id] then return scanSeen[id], "scan" end
+    return snapshot, "snapshot"
+end
+
+function NS.Tabs.Sell()
+    local rows, total, banked = {}, 0, 0
+    local data = NS.Data()
+    local levels = {}
+    for _, f in ipairs(data and data.flips or {}) do levels[f[1]] = f end
+    local record = AHGoldDB and AHGoldDB.bank and AHGoldDB.bank[UnitGUID("player")]
+    local goods, order = {}, {}
+    for _, entry in ipairs(bagItems()) do
+        goods[entry.id] = { entry = entry, bags = entry.count, bank = 0 }
+        order[#order + 1] = entry.id
+    end
+    for id, count in pairs(record and record.items or {}) do
+        if not goods[id] then
+            goods[id] = { bags = 0, bank = 0 }
+            order[#order + 1] = id
+        end
+        goods[id].bank = count
+    end
+    for _, id in ipairs(order) do
+        local good, p = goods[id], NS.Price(id)
+        if p and p[P.COMMODITY] == 1 then
+            local entry, f = good.entry, levels[id]
+            local price, source, book = sellPrice(id, p[P.LOW])
+            local count = good.bags + good.bank
+            local getName = C_Item and C_Item.GetItemNameByID
+            local name = entry and entry.link or (f and f[2]) or (getName and getName(id)) or ("item " .. id)
+            local where = good.bags == 0 and ("  " .. GREY .. "in bank|r") or ""
+            local row = { itemID = id, key = id, title = name, sort = price * count,
+                left = string.format("%s x%d", name, count),
+                onSelect = function() NS.RequestBook(id) end }
+            -- A price the Flip rule would buy at is a price not to sell at.
+            local hold = f and price <= f[5]
+            if p[P.VENDOR] >= price * NS.CUT then
+                row.sort = p[P.VENDOR] * count
+                row.verdict = GREY .. "VENDOR|r  worth more at a vendor"
+                row.right = "vendor it: " .. NS.Money(p[P.VENDOR] * count) .. where
+            else
+                if hold then
+                    local under = math.floor((1 - price / f[7]) * 100 + 0.5)
+                    row.hold = true
+                    row.verdict = AMBER .. "HOLD|r  " .. under .. "% under its normal price"
+                    row.right = AMBER .. "hold|r  " .. NS.Money(price) .. ", normal " .. NS.Money(f[7]) .. where
+                    row.note = "The price is in a dip that the Flip tab would buy. Wait, or Post anyway at the lowest price."
+                else
+                    row.verdict = GREEN .. "SELL|r  " .. NS.Money(price) .. " each"
+                    row.right = NS.Money(price) .. " each = " .. NS.Money(price * count) .. where
+                end
+                if good.bags > 0 then
+                    row.actionText = "Post"
+                    row.action = function()
+                        -- Post matches the lowest price seen at the auction house in the last minutes. Without
+                        -- one, the first click only fetches it.
+                        local live = sellPrice(id)
+                        if not live then
+                            if NS.RequestBook(id) then
+                                return postFailed("checking the live price of " .. name .. ", click Post again", true)
+                            end
+                            return postFailed("no live price for " .. name .. ": open the auction house and click Post again", true)
+                        end
+                        return postCommodity(entry, live)
+                    end
+                    total = total + price * good.bags * NS.CUT
+                else
+                    row.note = (row.note and row.note .. " " or "") .. "Take it out of the bank to post it."
+                end
+                banked = banked + price * good.bank * NS.CUT
+            end
+            row.cells = {
+                { "Lowest now", NS.Money(price) .. "  " .. GREY .. source .. "|r" }, { "In bags", good.bags },
+                { "Normal price", f and NS.Money(f[7]) or "?" }, { "In bank", record and good.bank or "?" },
+                { "At this price", book and (book.tiers[1][2] .. " units") or "select to check" },
+                { "All of it", NS.Money(price * count) },
+                { "Sold per day", p[P.SOLD] },
+            }
+            rows[#rows + 1] = row
+        end
+    end
+    table.sort(rows, function(a, b)
+        if a.sort ~= b.sort then return a.sort > b.sort end
+        return a.itemID < b.itemID
+    end)
+    local scanAge = scanMinutes()
+    local header = string.format("Bags %s after cut.", NS.Money(total))
+    if record then header = string.format("Bags %s, bank %s after cut.", NS.Money(total), NS.Money(banked)) end
+    header = header .. (scanAge and string.format(" Scan %d min old.", scanAge)
+        or " Select a good for its live price, or scan.")
+    if not record then header = header .. " Open your bank once to list its goods here." end
+    if not ahOpen() then header = header .. " Open the auction house to post." end
+    local mismatch = NS.MarketMismatch()
+    if mismatch then header = "|cffff4040Do not post from here: " .. mismatch .. ".|r " .. header end
+    return rows, header
+end
+
 local function searchFlip(itemID, fallbackName, target, forecast, stamp)
     local ah = AuctionHouseFrame
     if not ahOpen() then return NS.Print("open the auction house to search") end
@@ -286,42 +432,6 @@ local function searchFlip(itemID, fallbackName, target, forecast, stamp)
     ah.SearchBar:StartSearch()
 end
 
-local function forecastLine(f, first, horizon, quantity, spend)
-    local n, low, middle, high = f[first] or 0, f[first+1], f[first+2], f[first+3]
-    if f[horizon == 6 and 20 or 21] == 1 then
-        return string.format("+%dh: no supported forecast for this entry price", horizon)
-    end
-    if not NS.ValidForecast(f, first, horizon == 6 and 20 or 21) then
-        return string.format("+%dh: insufficient history (%d comparable days)", horizon, n)
-    end
-    local text = string.format("+%dh: %s each (%s – %s, %d similar days)", horizon,
-        NS.Money(middle), NS.Money(low), NS.Money(high), n)
-    if quantity > 0 and spend then
-        text = text .. "   Profit if sold: " .. NS.Money(math.floor(quantity * middle * NS.CUT) - spend)
-    end
-    return text
-end
-
-local function flipPlan(f, price, live, available, quotedTotal, quotedQty, scanned)
-    if not f[19] then return "Refresh the export for wallet sizing and forecasts." end
-    local wallet = GetMoney and NS.Safe(GetMoney())
-    if not wallet then return "Wallet unavailable." end
-    -- Size one position conservatively; the browse total spans multiple price tiers.
-    local quantity = planQuantity(f, price, wallet, not (live or scanned), available)
-    local spend = quantity * price
-    local description = live and "Est. at lowest ask: up to"
-        or (scanned and "Scan estimate: up to" or "Snapshot estimate: up to")
-    if quotedTotal and quotedQty and quotedQty > 0 then
-        quantity, spend = quotedQty, quotedTotal
-        description = "Quoted order:"
-    end
-    return string.format("Wallet %s   •   %s %d units   •   Spend %s   •   Left %s",
-        NS.Money(wallet), description, quantity, NS.Money(spend), NS.Money(wallet - spend))
-        .. "\nAt resale target (if all sell): " .. NS.Money(math.floor(quantity * f[6] * NS.CUT) - spend) .. " profit before deposits"
-        .. "\nSnapshot outlook " .. forecastLine(f, 12, 6, quantity, spend)
-        .. "\n" .. forecastLine(f, 16, 24, quantity, spend)
-end
-
 function NS.Tabs.Flip()
     local data, rows = NS.Data(), {}
     if not data or not data.flips then return rows, "Export updated flip data, then /reload." end
@@ -333,7 +443,7 @@ function NS.Tabs.Flip()
         return rows, "Prices are stale. Click Auctionator Scan for live prices, or refresh auction data and /reload."
     end
     local wallet = GetMoney and NS.Safe(GetMoney()) or 0
-    local liveAsk, liveHeader, livePlan, available
+    local liveAsk, liveHeader, available
     local ah = AuctionHouseFrame
     local box = ah and ah.SearchBar and ah.SearchBar.SearchBox
     if searchedItem and box and box.GetSearchString and box:GetSearchString() ~= searchedName then
@@ -375,10 +485,21 @@ function NS.Tabs.Flip()
         local stock = scanned and scanUnits[id] or nil
         if isLive then stock = available end
         local effective = isLive and (quotedAsk or liveAsk) or price
-        local plan = flipPlan(f, effective, isLive, stock, quote, orderQty, scanned ~= nil)
-        -- The row ranks by the same price, quantity and verdict its plan shows.
+        -- The row ranks by the same price, quantity and verdict its table shows.
         local buyable = planQuantity(f, effective, wallet, not (isLive or scanned), stock)
         if orderVerdict and orderVerdict ~= "BUY" then buyable = 0 end
+        -- A quoted order replaces the estimate with what the game will really charge.
+        local quantity, spend = buyable, buyable * effective
+        if quote and orderQty and orderQty > 0 then quantity, spend = orderQty, quote end
+        local profit = math.floor(quantity * target * NS.CUT) - spend
+        local source = isLive and "live" or (scanned and "scan" or "snapshot")
+        -- Stock listed below the resale target sells first. Measured in days of normal sales, it says how
+        -- long the resale will wait. The live ladder is exact, a scan only knows the total on sale.
+        local book = searchedItem == id and liveBook(id) or nil
+        local ahead = book and math.max(unitsBelow(book, target) - quantity, 0) or (scanned and scanUnits[id]) or nil
+        local waitDays = ahead and ahead / math.max(volume, 1) or nil
+        local slow = waitDays ~= nil and waitDays > 2
+        local verdictLine = AMBER .. "CANDIDATE|r  search to confirm"
         if searchedItem == id then
             if quotedAsk or liveAsk then
                 local price = quotedAsk or liveAsk
@@ -386,31 +507,61 @@ function NS.Tabs.Flip()
                 if quotedAsk and orderVerdict then
                     verdict = (orderVerdict == "BUY" and "|cff65db88" or "|cffff9966") .. orderVerdict .. "|r"
                 end
+                local good = price <= ceiling and not (quotedAsk and orderVerdict and orderVerdict ~= "BUY")
+                if good and slow then verdict = AMBER .. "SLOW|r" end
                 label = verdict .. "  " .. name
                 range = (quotedAsk and "Quoted avg " or "Live ") .. NS.Money(price) .. " / max " .. NS.Money(ceiling)
                 liveHeader = label .. "   " .. range .. " each"
-                livePlan = plan
+                if not good then
+                    verdictLine = verdict .. "  " .. NS.Money(price) .. " is above " .. NS.Money(ceiling)
+                elseif slow then
+                    verdictLine = verdict .. string.format("  %d cheaper units ahead, about %.1f days of sales", ahead, waitDays)
+                else
+                    verdictLine = verdict .. "  " .. quantity .. " for " .. NS.Money(spend)
+                end
             elseif browseFailed then
                 liveHeader = name .. "   Search failed. Click Search to retry."
+                verdictLine = AMBER .. "Search failed.|r  Click Search to retry."
             elseif bookReady or browseReady then
                 liveHeader = name .. "   No matching live price in the current results."
+                verdictLine = AMBER .. "No live listing found.|r"
             else
                 liveHeader = name .. "   Checking live price…"
+                verdictLine = GREY .. "Checking live price…|r"
             end
+        else
+            range = NS.Money(price) .. " → " .. NS.Money(target) .. "   "
+                .. (quantity > 0 and (GREEN .. "+" .. NS.Money(profit) .. "|r for " .. quantity)
+                    or (GREY .. "too dear for your gold|r"))
+            if slow then range = range .. "  " .. AMBER .. "slow|r" end
+        end
+        -- One warning, and only when history says a dip like this one stayed low for a day.
+        local note = "Profit assumes every unit sells at the target, after the 5% cut."
+        if NS.ValidForecast(f, 16, 21) and f[18] < effective then
+            note = AMBER .. string.format("Similar dips were still near %s a day later (%d cases).|r ", NS.Money(f[18]), f[16]) .. note
+        end
+        local queue = "search to see"
+        if ahead then
+            queue = string.format("%d units, %.1f days", ahead, waitDays)
+            if not book then queue = queue .. "  " .. GREY .. "all on sale|r" end
+            if slow then queue = AMBER .. queue .. "|r" end
         end
         rows[#rows + 1] = {
-            sort = buyable * (target * NS.CUT - effective),
+            -- A resale that waits behind days of cheaper stock ranks well below a quick one.
+            sort = buyable * (target * NS.CUT - effective) * (slow and 0.25 or 1),
             itemID = id, key = id, title = name, history = data.flipHistoryVersion == 2 and (data.flipHistory or {})[id], forecast = f,
-            detailStatus = searchedItem == id and liveHeader or range,
             left = label,
             right = range,
+            verdict = verdictLine,
+            cells = {
+                { "Price now", NS.Money(effective) .. "  " .. GREY .. source .. "|r" }, { "Quantity", quantity },
+                { "Buy up to", NS.Money(ceiling) }, { "Cost", NS.Money(spend) },
+                { "Sell at", NS.Money(target) }, { "Profit", (profit < 0 and RED or GREEN .. "+") .. NS.Money(profit) .. "|r" },
+                { "Cheaper stock ahead", queue }, { "Sold per day", volume },
+            },
+            note = note,
             actionText = "Search",
             action = function() searchFlip(id, name, target, f, data.t) end,
-            tip = (scanned and string.format("Auctionator scan: %s each, %d min ago\n", NS.Money(scanned), scanAge) or "")
-                .. string.format("|cffffd270Market prices|r\nSnapshot ask: %s each\nBuy range: %s – %s (cheaper is fine)\nResale target: %s each\nMargin at ceiling after AH cut: %s each, before deposits\n7-day median ask: %s (%d hourly samples)\n%d units traded in 24h; ask at target or higher with sales in %d sampled hours.",
-                NS.Money(ask), NS.Money(low), NS.Money(ceiling), NS.Money(target),
-                NS.Money(target * NS.CUT - ceiling), NS.Money(median), samples, volume, hits) .. "\n\n|cffffd270Trade plan|r\n" .. plan
-                .. "\nFrom snapshot time; range = middle 50%. Limits: a quarter of your gold under 100g (a tenth above), 1% of daily volume and near-price depth. Assumes all units fill at this price and resell; excludes lost deposits.",
         }
         end
     end
@@ -419,7 +570,7 @@ function NS.Tabs.Flip()
         if a.sort ~= b.sort then return a.sort > b.sort end
         return a.itemID < b.itemID
     end)
-    if liveHeader then return rows, liveHeader, livePlan end
+    if liveHeader then return rows, liveHeader end
     local header = #rows > 0 and "Select an item, then Search for live auctions."
         or "Nothing is at or below its ceiling right now."
     if (data.flipMisses or 0) > 0 then header = header .. " Some histories unavailable." end
@@ -481,27 +632,41 @@ function NS.Tabs.Backlog()
     for i = #book, 1, -1 do
         local lot = book[i]
         local remaining, ended = NS.FlipUnlisted(lot), NS.FlipEnded(lot)
+        local sold = lot.sold or 0
         local paid = lot.total and NS.Money(lot.total / lot.quantity) or "unknown"
-        local outlook = ""
-        if lot.forecast and lot.forecast[19] and lot.forecastTime then
-            outlook = "\nOriginal outlook from " .. date("%m/%d %H:%M", lot.forecastTime)
-                .. "\n" .. forecastLine(lot.forecast, 12, 6, lot.quantity, lot.total)
-                .. "\n" .. forecastLine(lot.forecast, 16, 24, lot.quantity, lot.total)
+        local verdict = GREY .. "LISTED|r  waiting for buyers"
+        if ended > 0 then
+            verdict = AMBER .. "ENDED|r  check your mail"
+        elseif sold == lot.quantity then
+            verdict = GREEN .. "SOLD|r"
+        elseif remaining > 0 then
+            verdict = GREEN .. "LIST " .. remaining .. "|r  at " .. NS.Money(lot.target)
         end
         local status = remaining == 0 and "Listed" or ("Target " .. NS.Money(lot.target))
-        if (lot.sold or 0) == lot.quantity then status = "Sold" end
+        if sold == lot.quantity then status = "Sold" end
         if ended > 0 then status = "Ended • check mail" end
+        local profit = lot.total and (math.floor(lot.quantity * lot.target * NS.CUT) - lot.total)
+        -- With a live ladder the lot shows how much cheaper stock stands before its listing.
+        local book = lot.target and liveBook(lot.id)
+        local queue = "select to check"
+        if book then
+            queue = string.format("%d units, lowest %s", unitsBelow(book, lot.target), NS.Money(book.tiers[1][1]))
+        end
         rows[#rows + 1] = {
             key = lot, itemID = lot.id, title = lot.name, history = lot.historyVersion == 2 and lot.history, forecast = lot.forecast,
             left = string.format("%s x%d", lot.name, lot.quantity),
             right = "Paid " .. paid .. " ea  /  " .. status,
-            tip = string.format("Bought: %s\n%d units for %s total (average %s each)\nSold: %d   /   Listed or awaiting outcome: %d\nResale target: %s each",
-                date("%Y-%m-%d %H:%M", lot.bought), lot.quantity,
-                lot.total and NS.Money(lot.total) or "unknown", paid, lot.sold or 0, lot.quantity - remaining - (lot.sold or 0), NS.Money(lot.target))
-                .. (lot.total and ("\nProfit if all sell at target after AH cut, before deposits: "
-                    .. NS.Money(math.floor(lot.quantity * lot.target * NS.CUT) - lot.total)) or "") .. outlook
-                .. (ended > 0 and "\n\n|cffffd270An auction ended while you were away.|r If the mail held gold, select this lot and type /ahg sold, or /ahg sold 3 when only three units sold. They count at the listed price, oldest auction first. Use Relist for goods that came back."
-                    or ""),
+            onSelect = function() NS.RequestBook(lot.id) end,
+            verdict = verdict,
+            cells = {
+                { "Bought", lot.quantity }, { "Paid", lot.total and NS.Money(lot.total) or "unknown" },
+                { "Paid each", paid }, { "Sell at", NS.Money(lot.target) },
+                { "Listed", lot.quantity - remaining - sold }, { "Sold", sold },
+                { "Cheaper stock ahead", queue },
+                { "Profit if all sell", profit and ((profit < 0 and RED or GREEN .. "+") .. NS.Money(profit) .. "|r") or "?" },
+            },
+            note = ended > 0 and "An auction ended while you were away. Mail had gold: /ahg sold, or /ahg sold 3 when only three units sold (counted at the listed price, oldest auction first). Mail had goods: Relist."
+                or nil,
             actionText = ended > 0 and "Relist" or "List",
             action = (remaining + ended) > 0 and function() prepareResale(lot) end or nil,
         }

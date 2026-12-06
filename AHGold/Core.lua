@@ -162,8 +162,5 @@ if TooltipDataProcessor and Enum and Enum.TooltipDataType then
         local p = id and NS.Price(id)
         if not p then return end
         tooltip:AddDoubleLine("|cffffd700AHGold|r lowest", NS.Money(p[NS.P.LOW]) .. "  (" .. p[NS.P.SOLD] .. " sold/day)", 1, 1, 1, 1, 1, 1)
-        if p[NS.P.POST] > p[NS.P.LOW] then
-            tooltip:AddDoubleLine("|cffffd700AHGold|r post at", NS.Money(p[NS.P.POST]), 1, 1, 1, 1, 1, 1)
-        end
     end)
 end

@@ -18,7 +18,18 @@ local function resetState()
         postCalls = 0,
         cacheCalls = 0,
         lastUnitPrice = nil,
+        ladder = { { 100, 50 } }, -- { unit price, quantity, own units }
+        searches = {},
     }
+    if C_AuctionHouse then
+        C_AuctionHouse.GetNumCommoditySearchResults = function() return #state.ladder end
+        C_AuctionHouse.GetCommoditySearchResultInfo = function(_, i)
+            local tier = state.ladder[i]
+            return tier and { unitPrice = tier[1], quantity = tier[2], numOwnerItems = tier[3] }
+        end
+        C_AuctionHouse.SendSearchQuery = function(key) state.searches[#state.searches + 1] = key.itemID end
+        C_AuctionHouse.MakeItemKey = function(id) return { itemID = id } end
+    end
 end
 
 local function check(name, fn)
@@ -168,7 +179,15 @@ assert(loadfile("AHGold/Tabs.lua"))(nil, NS)
 assert(loadfile("AHGold/PriceChart.lua"))(nil, NS)
 assert(loadfile("AHGold/Window.lua"))(nil, NS)
 
+local function cellOf(row, label)
+    for _, pair in ipairs(row.cells or {}) do
+        if pair[1] == label then return tostring(pair[2]) end
+    end
+end
+
+-- The game delivers the price ladder of item 101 before the Sell row is used.
 local function sellAction()
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
     local rows = NS.Tabs.Sell()
     equal(1, #rows, "Sell row count")
     return rows[1].action
@@ -199,11 +218,27 @@ check("empty bag slot fails before GetItemID", function()
     equal(0, state.postCalls, "PostCommodity calls")
 end)
 
-check("stale price data blocks posting", function()
-    state.age = 91
-    local ok = sellAction()()
+check("without a live price the first Post click only fetches it", function()
+    local base = os.clock() + 100000 -- far past any price ladder an earlier test captured
+    GetTime = function() return base end
+    local rows = NS.Tabs.Sell()
+    equal(true, rows[1].right:find("100", 1, true) ~= nil, "the snapshot price is shown meanwhile")
+    equal("select to check", cellOf(rows[1], "At this price"))
+    local ok, stop = rows[1].action()
     equal(false, ok, "post result")
+    equal(true, stop, "stops Post next")
     equal(0, state.postCalls, "PostCommodity calls")
+    equal(101, state.searches[1], "asked the auction house for the item")
+    equal(true, (messages[#messages] or ""):find("click Post again", 1, true) ~= nil)
+    -- The answer arrives, and the second click posts at the live lowest price to the copper.
+    state.ladder = { { 114, 8413 }, { 125, 20 } }
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
+    rows = NS.Tabs.Sell()
+    equal("8413 units", cellOf(rows[1], "At this price"))
+    equal(true, rows[1].action(), "second click posts")
+    equal(114, state.lastUnitPrice, "matches the lowest live price, no rounding")
+    equal(1, #state.searches, "no second lookup while the ladder is fresh")
+    GetTime = os.clock
 end)
 
 check("immediate post is handled without confirmation cache", function()
@@ -223,17 +258,19 @@ check("confirmation pending post is handled and cached", function()
     equal(true, (messages[#messages] or ""):find("confirm", 1, true) ~= nil, "confirmation message")
 end)
 
-check("post price rounds up to whole silver", function()
+check("the snapshot's rounded post price is never used for posting", function()
     state.postPrice = 201
-    state.needsConfirmation = true
+    state.ladder = { { 137, 12 } }
     local ok = sellAction()()
     equal(true, ok, "handled result")
-    equal(300, state.lastUnitPrice, "unit price")
+    equal(137, state.lastUnitPrice, "unit price")
 end)
 
 check("Post next stops after one immediate post", function()
     state.slots = 2
     state.needsConfirmation = false
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(102)
     clickPostNext()
     equal(1, state.postCalls, "PostCommodity calls")
 end)
@@ -307,8 +344,9 @@ check("Flip opens a live search for the clicked row", function()
         price = quote[1]
         local rows, header, plan = NS.Tabs.Flip()
         local units = price <= 420 and math.floor(2500 / price) or 0 -- a quarter of the 1g wallet
-        equal(true, plan:find("Spend " .. units * price, 1, true) ~= nil)
-        equal(true, plan:find("+24h:", 1, true) ~= nil)
+        equal(tostring(units), cellOf(rows[1], "Quantity"))
+        equal(tostring(units * price), cellOf(rows[1], "Cost"))
+        equal(true, rows[1].verdict:find(quote[2], 1, true) ~= nil, rows[1].verdict)
         equal(true, rows[1].left:find(quote[2] .. "|r", 1, true) ~= nil)
         equal(true, header:find(rows[1].left, 1, true) ~= nil)
         equal(true, header:find("Live " .. price .. " / max 420", 1, true) ~= nil)
@@ -518,7 +556,9 @@ check("Flip lists only goods at or below their ceiling, and a completed scan rep
     equal(3, rows[1].itemID)
     equal(true, rows[1].left:find("(scan)", 1, true) ~= nil)
     equal(true, header:find("Auctionator scan: 2 min old", 1, true) ~= nil)
-    equal(true, rows[1].tip:find("Scan estimate: up to 9 units", 1, true) ~= nil, "a quarter of 20g, capped by 1% of volume")
+    equal("9", cellOf(rows[1], "Quantity"), "a quarter of 20g, capped by 1% of volume")
+    equal(true, cellOf(rows[1], "Price now"):find("scan", 1, true) ~= nil)
+    equal(true, rows[1].verdict:find("CANDIDATE", 1, true) ~= nil)
     -- Stale export levels still work with a fresh scan, and the scan expires after 30 minutes.
     state.age = 200
     equal(1, #NS.Tabs.Flip(), "fresh scan with a stale snapshot")
@@ -535,7 +575,8 @@ check("Flip lists only goods at or below their ceiling, and a completed scan rep
     NS.Data = function() return { flips = { flipRow(5, "Too dear to buy", 300), flipRow(6, "Affordable", 20, 30, 40) } } end
     rows = NS.Tabs.Flip()
     equal(6, rows[1].itemID)
-    equal(true, rows[2].tip:find("up to 0 units", 1, true) ~= nil)
+    equal("0", cellOf(rows[2], "Quantity"))
+    equal(true, rows[2].right:find("too dear", 1, true) ~= nil)
     NS.Data = function() return nil end
 end)
 
@@ -629,7 +670,8 @@ check("An auction that ended offline is settled as sold by the owner", function(
                  listings={[7] = {quantity=2, price=480, ended=true}, [8] = {quantity=1, price=500}}, bought=0}
     AHGoldDB.flipBooks = {[UnitGUID("player")]={ lot }}
     local rows, header = NS.Tabs.Backlog()
-    equal(true, rows[1].tip:find("/ahg sold", 1, true) ~= nil, "the lot explains how to settle it")
+    equal(true, rows[1].note:find("/ahg sold", 1, true) ~= nil, "the lot explains how to settle it")
+    equal(true, rows[1].verdict:find("ENDED", 1, true) ~= nil)
     equal(true, header:find("Sold 1 units", 1, true) ~= nil, header)
     SlashCmdList.AHGOLD("backlog")
     -- Only one of the two ended units sold: the other stays ended and can be relisted.
@@ -689,7 +731,7 @@ check("A plan never exceeds the stock a scan saw, and a rejected search does not
                             { itemKey = { itemID = 2 }, minPrice = 310, totalQuantity = 40 } })
     local rows = NS.Tabs.Flip()
     equal(2, rows[1].itemID, "nine units of the second good beat one unit of the first")
-    equal(true, rows[2].tip:find("Scan estimate: up to 1 units", 1, true) ~= nil, rows[2].tip)
+    equal("1", cellOf(rows[2], "Quantity"))
     -- A searched good whose live price is above the ceiling stays visible but ranks below a buyable one.
     NS.Data = function() return { flips = { flipRow(1, "Looked cheap", 300), flipRow(2, "Still fine", 410) } } end
     NS.AuctionatorScanned({})
@@ -707,6 +749,95 @@ check("A plan never exceeds the stock a scan saw, and a rejected search does not
     equal(true, rows[2].left:find("DON", 1, true) ~= nil)
     NS.ClearFlipSearch()
     NS.Data = function() return nil end
+end)
+
+check("A resale that waits behind days of cheaper stock is SLOW, not BUY", function()
+    local clock = 3000000
+    GetTime = function() return clock end
+    GetMoney = function() return 200000 end
+    NS.Safe = function(v) return v end
+    -- 900 sold per day. The resale target is 500.
+    NS.Data = function() return { flips = { flipRow(1, "Deep dip", 400) } } end
+    AuctionHouseFrameDisplayMode = { Buy = "Buy" }
+    AuctionHouseFrame.SetDisplayMode = function() end
+    AuctionHouseFrame.SetSearchText = function() end
+    AuctionHouseFrame.SearchBar = { StartSearch = function() end }
+    NS.Tabs.Flip()[1].action()
+    state.ladder = { { 400, 300 }, { 450, 2500 }, { 520, 40 } } -- 2,800 units below the target
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(1)
+    local row = NS.Tabs.Flip()[1]
+    equal(true, row.verdict:find("SLOW", 1, true) ~= nil, row.verdict)
+    equal(true, row.verdict:find("3.1 days", 1, true) ~= nil, row.verdict)
+    equal(true, cellOf(row, "Cheaper stock ahead"):find("2791 units", 1, true) ~= nil, cellOf(row, "Cheaper stock ahead"))
+    -- With little stock below the target the same price is a BUY.
+    state.ladder = { { 400, 300 }, { 520, 40 } }
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(1)
+    row = NS.Tabs.Flip()[1]
+    equal(true, row.verdict:find("BUY", 1, true) ~= nil, row.verdict)
+    equal(true, cellOf(row, "Cheaper stock ahead"):find("291 units", 1, true) ~= nil)
+    -- Own auctions in the ladder are not competition.
+    state.ladder = { { 400, 300, 300 }, { 520, 40 } }
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(1)
+    equal(true, cellOf(NS.Tabs.Flip()[1], "Cheaper stock ahead"):find("0 units", 1, true) ~= nil)
+    NS.ClearFlipSearch()
+    NS.Data = function() return nil end
+end)
+
+check("Sell lists bank goods, advises HOLD in a dip, and Post next leaves held goods alone", function()
+    local clock = 4000000
+    GetTime = function() return clock end
+    state.slots = 2 -- items 101 and 102 in the bags, five units each
+    Enum.BagIndex = { CharacterBankTab_1 = 6 }
+    local bank = { { itemID = 103, stackCount = 40 }, { itemID = 101, stackCount = 7 }, { itemID = 104, stackCount = 1, isBound = true } }
+    local bags = C_Container
+    C_Container = {
+        GetContainerNumSlots = function(bag) return bag == 6 and #bank or bags.GetContainerNumSlots(bag) end,
+        GetContainerItemInfo = function(bag, slot)
+            if bag == 6 then return bank[slot] end
+            return bags.GetContainerItemInfo(bag, slot)
+        end,
+    }
+    local _, before = NS.Tabs.Sell()
+    equal(true, before:find("Open your bank once", 1, true) ~= nil, before)
+    events.BANKFRAME_OPENED()
+    events.BANKFRAME_CLOSED()
+    bank[1].stackCount = 999 -- a change after the bank closed is not seen
+    events.BAG_UPDATE_DELAYED()
+    -- Item 102 sits in a dip under its ceiling of 420. Item 101 does not.
+    NS.Data = function() return { flips = { flipRow(102, "Dipped good", 100), flipRow(101, "Normal good", 100, 50, 60) } } end
+    local rows, header = NS.Tabs.Sell()
+    equal(3, #rows, "two bag goods and one bank-only good, the bound one left out")
+    equal(103, rows[1].itemID, "largest value first: 40 in the bank")
+    equal("40", cellOf(rows[1], "In bank"))
+    equal(nil, rows[1].action, "a bank-only good has no Post button")
+    equal(true, rows[1].right:find("in bank", 1, true) ~= nil)
+    equal(101, rows[2].itemID)
+    equal("5", cellOf(rows[2], "In bags"))
+    equal("7", cellOf(rows[2], "In bank"))
+    equal(true, rows[2].verdict:find("SELL", 1, true) ~= nil, rows[2].verdict)
+    equal(true, rows[3].verdict:find("HOLD", 1, true) ~= nil, rows[3].verdict)
+    equal(true, header:find("bank", 1, true) ~= nil, header)
+    -- Selecting a row asks for its live prices once.
+    rows[2].onSelect()
+    rows[2].onSelect()
+    equal(101, state.searches[1])
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(102)
+    rows[2].onSelect()
+    equal(2, #state.searches, "the second select was sent, the third found a fresh ladder")
+    -- Post next posts the SELL row and never the held one.
+    SlashCmdList.AHGOLD("sell")
+    clickPostNext()
+    clickPostNext()
+    equal(2, state.postCalls)
+    local held = NS.Tabs.Sell()[3]
+    equal(true, held.hold)
+    equal(true, held.action(), "its own Post button still posts")
+    C_Container = bags
+    Enum.BagIndex = nil
+    AHGoldDB.bank = nil
+    NS.Data = function() return nil end
+    GetTime = os.clock
 end)
 
 check("/ahg backlog asks the game for the current owned auctions", function()
