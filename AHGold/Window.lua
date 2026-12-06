@@ -111,7 +111,7 @@ local postNext = button("Post next", 90, function()
         -- A good on hold is only posted by its own Post button, never by the batch.
         if row.action and not row.hold then
             attempted = true
-            local handled, stop = row.action()
+            local handled, stop = row.action(true)
             if handled or stop then return end
         end
     end
@@ -206,6 +206,8 @@ local function cell(i)
         local value = content:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
         label:SetJustifyH("LEFT")
         value:SetJustifyH("RIGHT")
+        label:SetWordWrap(false)
+        value:SetWordWrap(false)
         cells[i] = { label = label, value = value }
     end
     return cells[i]
@@ -237,8 +239,11 @@ local function drawDetails(row)
     legend:SetShown(hasGraph and true or false)
     if hasGraph then
         local f = row.forecast or {}
-        local prediction = NS.ValidForecast(f, 12, 20) or NS.ValidForecast(f, 16, 21)
-        legend:SetText("|cff40d4d8Lowest price, last 24h|r" .. (prediction and "     |cffffc952History's guess for +6h and +24h|r" or ""))
+        -- A Backlog lot keeps the history of its purchase day, and each horizon is drawn only when supported.
+        local six, day = NS.ValidForecast(f, 12, 20), NS.ValidForecast(f, 16, 21)
+        local horizons = six and day and "+6h and +24h" or (six and "+6h") or (day and "+24h")
+        legend:SetText("|cff40d4d8Lowest price, 24h before the snapshot|r"
+            .. (horizons and ("     |cffffc952History's guess for " .. horizons .. "|r") or ""))
         legend:ClearAllPoints()
         legend:SetPoint("TOPLEFT", 0, -height)
         chart:ClearAllPoints()
@@ -249,20 +254,24 @@ local function drawDetails(row)
     end
     local used = 0
     if grid then
-        local half = math.floor(width / 2)
+        local columns = width >= 440 and 2 or 1
+        local span = math.floor(width / columns)
+        local labelWidth = math.floor(span * 0.42)
         for i, pair in ipairs(grid) do
-            local c, column, line = cell(i), (i - 1) % 2, math.floor((i - 1) / 2)
+            local c, column, line = cell(i), (i - 1) % columns, math.floor((i - 1) / columns)
             c.label:ClearAllPoints()
-            c.label:SetPoint("TOPLEFT", content, "TOPLEFT", column * half, -(height + line * CELL_HEIGHT))
+            c.label:SetPoint("TOPLEFT", content, "TOPLEFT", column * span, -(height + line * CELL_HEIGHT))
+            c.label:SetWidth(labelWidth)
             c.value:ClearAllPoints()
-            c.value:SetPoint("TOPRIGHT", content, "TOPLEFT", column * half + half - 18, -(height + line * CELL_HEIGHT))
+            c.value:SetPoint("TOPLEFT", content, "TOPLEFT", column * span + labelWidth, -(height + line * CELL_HEIGHT))
+            c.value:SetWidth(span - labelWidth - 18)
             c.label:SetText(pair[1])
             c.value:SetText(tostring(pair[2]))
             c.label:Show()
             c.value:Show()
             used = i
         end
-        height = height + math.ceil(#grid / 2) * CELL_HEIGHT + 10
+        height = height + math.ceil(#grid / columns) * CELL_HEIGHT + 10
     end
     for i = used + 1, #cells do
         cells[i].label:Hide()
@@ -393,7 +402,7 @@ Refresh = function()
         bus:Register({ ReceiveEvent = function(_, _, results)
             NS.AuctionatorScanned(results)
             C_Timer.After(0, function()
-                if win:IsShown() and view == "Flip" then Refresh() end
+                if win:IsShown() and (view == "Flip" or view == "Sell") then Refresh() end
             end)
         end }, { scanEvents.ScanComplete })
     end
@@ -438,7 +447,7 @@ win:SetScript("OnShow", function()
         -- Scan and snapshot prices expire by the clock, so an open Flip list is rebuilt every minute.
         if C_Timer and C_Timer.NewTicker then
             C_Timer.NewTicker(60, function()
-                if win:IsShown() and view == "Flip" then Refresh() end
+                if win:IsShown() and (view == "Flip" or view == "Sell") then Refresh() end
             end)
         end
         local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
@@ -466,6 +475,9 @@ end)
 NS.On("AUCTION_HOUSE_SHOW", function() open("Flip") end)
 function NS.RefreshFlip()
     if current == "Flip" then Refresh() end
+end
+function NS.RefreshSell()
+    if current == "Sell" then Refresh() end
 end
 local function updateFlipPrices()
     if NS.FlipBrowseUpdated() then NS.RefreshFlip() end
