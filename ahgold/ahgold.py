@@ -26,6 +26,7 @@ GATHER_SUBS = ("Herb", "Metal & Stone", "Leather", "Cloth", "Elemental", "Cookin
 DAY_MS = 24 * 3600 * 1000
 HOUR_MS = 3600 * 1000
 FLIP_HOLD_HOURS = 48
+RECENT_HOURS = 72
 
 
 def data_dir():
@@ -200,11 +201,13 @@ def history_source(db, house, snapshot_ms, deadline):
     return history
 
 
-def flip_levels(hours, day):
-    """The one flip rule: typical price, resale target, buy ceiling, good-buy price and target support."""
+def flip_levels(hours, day, recent):
+    """The one flip rule: typical price, resale target, buy ceiling, good-buy price and target support.
+
+    `recent` holds the last three days of prices: a falling market pulls the target down with it."""
     prices = sorted(ask for ask, _ in hours)
     typical = int(statistics.median(prices))
-    target = int(min(typical, statistics.median(day))) // 100 * 100  # AHGold lists commodities at whole silver.
+    target = int(min(typical, *(statistics.median(x) for x in (day, recent) if x))) // 100 * 100  # Whole silver.
     ceiling = min(prices[len(prices) // 4], target * 95 // 110)
     support = sum(ask >= target and (sold or 0) > 0 for ask, sold in hours)
     return typical, target, ceiling, min(ceiling, prices[len(prices) // 10]), support
@@ -228,7 +231,8 @@ def backtest_rule(points, hold_hours=FLIP_HOLD_HOURS):
         if (h < free_at or statistics.median(asks) < 100
                 or sum(p[2] or 0 for p in stored if p[0] > h - 24) < 100):
             continue
-        _, target, ceiling, _, support = flip_levels([(p[1], p[2]) for p in week], asks)
+        _, target, ceiling, _, support = flip_levels([(p[1], p[2]) for p in week], asks,
+                                                     [p[1] for p in week if p[0] > h - RECENT_HOURS])
         if ceiling <= 0 or ask > ceiling or support < len(week) / 5:
             continue
         ahead = [p for p in points[i + 1:i + 1 + hold_hours] if p[0] - h <= hold_hours and p[1]]
@@ -414,14 +418,16 @@ def flip_shortlist(rows, snapshot_ms, history, *, charts=None):
     for row in candidates:
         try:
             series = history(row["id"])["series"]
-            hours = [(ask, sold or 0) for t, ask, sold in zip(series["t"], series["ask"], series["sold"])
-                     if first <= hour_key(t) <= last and ask and ask > 0]
+            stamped = [(hour_key(t), ask, sold or 0) for t, ask, sold in zip(series["t"], series["ask"], series["sold"])
+                       if first <= hour_key(t) <= last and ask and ask > 0]
         except (OSError, HTTPException, EOFError, zlib.error, ValueError, KeyError, TypeError):
             missed += 1
             continue
+        hours = [(ask, sold) for _, ask, sold in stamped]
         if len(hours) < 96:
             continue
-        typical, target, ceiling, lower, support = flip_levels(hours, [p for p in row["s"] if p and p > 0])
+        typical, target, ceiling, lower, support = flip_levels(hours, [p for p in row["s"] if p and p > 0],
+                                                               [ask for h, ask, _ in stamped if h > last - RECENT_HOURS])
         if ceiling <= 0 or support < len(hours) / 5:
             continue
         aligned = hourly_prices(series, snapshot_ms)
