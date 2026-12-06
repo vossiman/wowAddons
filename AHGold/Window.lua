@@ -289,7 +289,9 @@ local function drawDetails(row)
         local reference = auctionatorReference(row.itemID)
         local note = row.note or ""
         if note ~= "" and note:sub(1, 2) ~= "|c" then note = "|cff999999" .. note .. "|r" end
-        text = note .. (reference and ((note ~= "" and "\n" or "") .. "|cff999999" .. reference .. "|r") or "")
+        -- The money formatter closes its own colours, so grey is reopened after each of them.
+        text = note .. (reference and ((note ~= "" and "\n" or "") .. "|cff999999"
+            .. reference:gsub("|r", "|r|cff999999") .. "|r") or "")
     elseif row then
         text = (row.right or "") .. "\n\n" .. (row.tip or "")
     end

@@ -1210,6 +1210,63 @@ check("A dropped page request is retried, and a capped ladder still gives a pric
     GetTime = os.clock
 end)
 
+check("An old empty answer does not settle a new question, and a sold-out Search says so", function()
+    local clock = 13000000
+    GetTime = function() return clock end
+    GetMoney = function() return 200000 end
+    NS.Safe = function(v) return v end
+    C_AuctionHouse.HasSearchResults = function() return false end
+    state.ladder = {}
+    SlashCmdList.AHGOLD("sell")
+    -- One premature empty update, then nothing for a minute.
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
+    clock = clock + 60
+    -- A new question gets one premature empty update too. That is still only one answer to this question.
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
+    equal(nil, NS.Tabs.Sell()[1].verdict:find("NO LISTINGS", 1, true), "the count from a minute ago is not reused")
+    -- Closing the auction house forgets the count as well.
+    events.AUCTION_HOUSE_CLOSED()
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
+    equal(nil, NS.Tabs.Sell()[1].verdict:find("NO LISTINGS", 1, true))
+    -- A settled empty market is whole even when the game's "full results" flag says no: no page is requested.
+    local more = 0
+    C_AuctionHouse.HasFullCommoditySearchResults = function() return false end
+    C_AuctionHouse.RequestMoreCommoditySearchResults = function() more = more + 1 end
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
+    equal(true, NS.Tabs.Sell()[1].verdict:find("NO LISTINGS", 1, true) ~= nil)
+    equal(0, more)
+    -- A Backlog lot of that good shows the answer too.
+    AHGoldDB.flipBooks = {[UnitGUID("player")]={ {id=101, name="Lot", quantity=1, total=100, target=500, listings={}, bought=0, house="Horde"} }}
+    equal("0 units, none on sale", cellOf(NS.Tabs.Backlog()[1], "Cheaper stock ahead"))
+    AHGoldDB.flipBooks = nil
+    -- A Search whose listing sold out between the summary and the ladder ends with "no live listing".
+    C_AuctionHouse.HasFullCommoditySearchResults = nil
+    NS.Data = function() return { flips = { flipRow(5, "Gone", 400) } } end
+    AuctionHouseFrameDisplayMode = { Buy = "Buy" }
+    AuctionHouseFrame.SetDisplayMode = function() end
+    AuctionHouseFrame.SetSearchText = function() end
+    AuctionHouseFrame.SearchBar = { StartSearch = function() end }
+    NS.Tabs.Flip()[1].action()
+    C_AuctionHouse.GetBrowseResults = function() return { { itemKey = { itemID = 5 }, minPrice = 400, totalQuantity = 3 } } end
+    events.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
+    C_AuctionHouse.HasSearchResults = function() return true end
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(5)
+    local row = NS.Tabs.Flip()[1]
+    equal(true, row.verdict:find("No live listing found", 1, true) ~= nil, row.verdict)
+    NS.ClearFlipSearch()
+    C_AuctionHouse.GetBrowseResults = nil
+    -- A busy auction house is named as such.
+    clock = clock + 1000
+    NS.Data = function() return nil end
+    state.ladder = { { 100, 50 } }
+    C_AuctionHouse.IsThrottledMessageSystemReady = function() return false end
+    local ok = NS.Tabs.Sell()[1].action()
+    equal(false, ok)
+    equal(true, (messages[#messages] or ""):find("busy", 1, true) ~= nil, messages[#messages])
+    C_AuctionHouse.IsThrottledMessageSystemReady = function() return true end
+    GetTime = os.clock
+end)
+
 check("/ahg backlog asks the game for the current owned auctions", function()
     local queries = 0
     C_AuctionHouse.QueryOwnedAuctions = function() queries = queries + 1 end

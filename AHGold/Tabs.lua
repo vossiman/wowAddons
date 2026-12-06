@@ -242,7 +242,7 @@ local BOOK_FRESH_SECONDS, BOOK_MAX_TIERS = 300, 2000
 local books = {}
 
 -- A request waits this long for its answer before the same question may be sent again.
-local REQUEST_RETRY_SECONDS = 4
+local REQUEST_RETRY_SECONDS, EMPTY_ANSWER_SECONDS = 4, 30
 local pending, emptyAnswers = {}, {}
 
 local function ahReady()
@@ -272,14 +272,22 @@ function NS.CaptureBook(id)
         tiers[#tiers + 1] = { tier.unitPrice, math.max(tier.quantity - (tier.numOwnerItems or 0), 0) }
     end
     if #tiers == 0 then
+        -- Results that are reported but not readable yet are no answer at all.
+        if reported > 0 then return end
         -- An update can fire before the client holds the answer, and it is not certain that the game tells
-        -- that apart from an empty market. An answered search, or a second empty answer, settles it.
+        -- that apart from an empty market. An answered search, or a second empty answer within half a
+        -- minute, settles it. An older count belongs to an earlier question.
         local answered = not ah.HasSearchResults or not ah.MakeItemKey or ah.HasSearchResults(ah.MakeItemKey(id))
-        emptyAnswers[id] = (emptyAnswers[id] or 0) + 1
-        if not answered and emptyAnswers[id] < 2 then return end
-    else
+        local seen = emptyAnswers[id]
+        local recent = seen and GetTime() - seen.t >= 0 and GetTime() - seen.t <= EMPTY_ANSWER_SECONDS
+        emptyAnswers[id] = { n = (recent and seen.n or 0) + 1, t = GetTime() }
+        if not answered and emptyAnswers[id].n < 2 then return end
+        -- A settled empty market is a whole answer: there are no further pages to ask for.
         emptyAnswers[id] = nil
+        books[id] = { t = GetTime(), house = currentHouse(), tiers = tiers, whole = true, capped = false }
+        return
     end
+    emptyAnswers[id] = nil
     -- The game sends the ladder in pages. Until the last one is in, counts above the loaded prices are unknown.
     local whole = (not ah.HasFullCommoditySearchResults or ah.HasFullCommoditySearchResults(id)) and #tiers == reported
     local capped = #tiers >= BOOK_MAX_TIERS
@@ -339,7 +347,7 @@ function NS.RequestBook(id, force)
 end
 
 function NS.ForgetRequests()
-    pending = {}
+    pending, emptyAnswers = {}, {}
 end
 
 -- The bank can only be read while its window is open, so its goods are remembered per character.
@@ -487,10 +495,14 @@ function NS.Tabs.Sell()
                         end
                         local ladder = liveBook(id)
                         if not ladder then
+                            -- Say what is really in the way before asking for prices.
+                            if not ahOpen() then return postFailed("open the auction house first", true) end
+                            local wrongMarket = NS.MarketMismatch()
+                            if wrongMarket then return postFailed("not posting: " .. wrongMarket, true) end
                             if NS.RequestBook(id) then
                                 return postFailed("checking the live price of " .. name .. ", click Post again", true)
                             end
-                            return postFailed("no live price for " .. name .. ": open the auction house and click Post again", true)
+                            return postFailed("the auction house is busy, click again in a moment", true)
                         end
                         -- The row was drawn from an earlier price. The rules are checked again on the price used now.
                         local unit, _, settled = postLevel(ladder, p[P.SOLD])
@@ -584,7 +596,8 @@ function NS.Tabs.Flip()
     local searchedBook = searchedItem and ahOpen() and liveBook(searchedItem) or nil
     if searchedBook then
         liveAsk, available = firstBuyable(searchedBook)
-    elseif searchedItem and browseReady and ahOpen() and C_AuctionHouse.GetBrowseResults then
+    elseif searchedItem and browseReady and ahOpen() and not nothingListed(searchedItem)
+            and C_AuctionHouse.GetBrowseResults then
         -- No ladder yet: ask again in case the first request met a busy auction house.
         NS.RequestBook(searchedItem)
         for _, result in ipairs(C_AuctionHouse.GetBrowseResults() or {}) do
@@ -799,6 +812,8 @@ function NS.Tabs.Backlog()
         if book then
             queue = string.format(knowsBelow(book, lot.target) and "%d units, lowest %s" or "over %d units, lowest %s",
                 unitsBelow(book, lot.target), NS.Money(book.tiers[1][1]))
+        elseif nothingListed(lot.id) then
+            queue = "0 units, none on sale"
         end
         rows[#rows + 1] = {
             key = lot, itemID = lot.id, title = lot.name, history = lot.historyVersion == 2 and lot.history, forecast = lot.forecast,
