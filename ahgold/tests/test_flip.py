@@ -16,14 +16,14 @@ class FlipTests(unittest.TestCase):
     def test_weekly_limits_exclude_ineligible_rows(self):
         snapshot = 100 * cli.DAY_MS
         history = {"series": {"t": [snapshot - hour * 3600000 for hour in range(1, 169)],
-                              "ask": [400] * 45 + [500] * 123, "sold": [2] * 168}}
+                              "ask": [500] * 23 + [400] * 45 + [500] * 100, "sold": [2] * 168}}
         row = dict(id=4371, name="Bronze Tube", ask=390, commodity=True, vol24=800, s=[500] * 24)
         rows = [row, dict(row, id=1, ask=401), dict(row, id=2, commodity=False),
                 dict(row, id=3, vol24=99)]
         charts = {}
         flips, misses = cli.flip_shortlist(rows, snapshot, lambda _: history, charts=charts)
-        self.assertEqual(charts[4371], [400]*23 + [390])
-        # The last 45 hours at 400 pull the target down to 400, though the week and the day sit at 500.
+        self.assertEqual(charts[4371], [500]*23 + [390])
+        # 45 hours at 400 before a rebound day pull the target down to 400, though the week and the day sit at 500.
         # A good priced above its ceiling stays in the export: a later scan in game may find it cheaper.
         self.assertEqual(([f[:10] for f in flips], misses),
                          ([[4371, "Bronze Tube", 390, 345, 345, 400, 500, 800, 167, 167],
