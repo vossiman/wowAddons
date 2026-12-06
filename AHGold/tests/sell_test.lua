@@ -436,6 +436,9 @@ check("Flip opens a live search for the clicked row", function()
     local waiting = NS.Tabs.Flip()[1]
     equal(true, waiting.verdict:find("CHECKING", 1, true) ~= nil, waiting.verdict)
     equal(4371, state.searches[1], "Search fetched the price ladder")
+    events.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
+    NS.Tabs.Flip()
+    equal(1, #state.searches, "the same question is not sent again while its answer is on the way")
     for _, quote in ipairs({ {421, "DON’T BUY"}, {420, "BUY"}, {355, "BUY"} }) do
         price = quote[1]
         state.ladder = { { price, 100 } }
@@ -918,7 +921,7 @@ check("Sell lists bank goods, advises HOLD in a dip, and Post next leaves held g
     events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
     events.COMMODITY_SEARCH_RESULTS_UPDATED(102)
     rows[2].onSelect()
-    equal(2, #state.searches, "the second select was sent, the third found a fresh ladder")
+    equal(1, #state.searches, "a repeated select waits for the answer, and a fresh ladder needs no new one")
     -- Post next posts the SELL row and never the held one.
     SlashCmdList.AHGOLD("sell")
     clickPostNext()
@@ -1121,7 +1124,89 @@ check("A provisional hold still fetches its live price, own auctions are not buy
     rising[18] = 250
     equal(true, NS.Tabs.Flip()[1].note:find("At the snapshot price of 300, similar dips were still near 250", 1, true) ~= nil,
         NS.Tabs.Flip()[1].note)
+    local money = NS.Money
+    NS.Money = function(copper) return tostring(copper) .. "|cffeda55fc|r" end
+    equal(true, NS.Tabs.Flip()[1].note:find("300|cffeda55fc|r|cffffc952, similar dips", 1, true) ~= nil, NS.Tabs.Flip()[1].note)
+    NS.Money = money
     NS.Data = function() return nil end
+    GetTime = os.clock
+end)
+
+check("Search drops a remembered ladder, and an empty market is settled without a loop", function()
+    local clock = 11000000
+    GetTime = function() return clock end
+    GetMoney = function() return 200000 end
+    NS.Safe = function(v) return v end
+    NS.Data = function() return { flips = { flipRow(9, "Cached", 400) } } end
+    AuctionHouseFrameDisplayMode = { Buy = "Buy" }
+    AuctionHouseFrame.SetDisplayMode = function() end
+    AuctionHouseFrame.SetSearchText = function() end
+    AuctionHouseFrame.SearchBar = { StartSearch = function() end }
+    -- A ladder from two minutes ago says 400, under the ceiling of 420.
+    state.ladder = { { 400, 50 }, { 520, 5 } }
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(9)
+    clock = clock + 120
+    -- Search must not answer from it. The browse now shows 480.
+    NS.Tabs.Flip()[1].action()
+    C_AuctionHouse.GetBrowseResults = function() return { { itemKey = { itemID = 9 }, minPrice = 480 } } end
+    events.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
+    local row = NS.Tabs.Flip()[1]
+    equal(true, row.verdict:find("DON", 1, true) ~= nil, row.verdict)
+    equal(9, state.searches[1], "a new ladder was requested")
+    NS.ClearFlipSearch()
+    -- Empty answers: the game may report "no results" both before the answer and for an empty market.
+    C_AuctionHouse.HasSearchResults = function() return false end
+    C_AuctionHouse.GetBrowseResults = nil
+    NS.Data = function() return nil end
+    clock = clock + 1000
+    state.ladder = {}
+    SlashCmdList.AHGOLD("sell")
+    local sell = NS.Tabs.Sell()[1]
+    local before = #state.searches
+    equal(false, (sell.action()))
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
+    equal(nil, NS.Tabs.Sell()[1].verdict:find("NO LISTINGS", 1, true), "one empty answer is not proof yet")
+    clock = clock + 10
+    equal(false, (NS.Tabs.Sell()[1].action()))
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
+    sell = NS.Tabs.Sell()[1]
+    equal(true, sell.verdict:find("NO LISTINGS", 1, true) ~= nil, sell.verdict)
+    equal(2, #state.searches - before, "two questions, then it is settled")
+    equal("none on sale", cellOf(sell, "Lowest now"))
+    equal(nil, sell.action, "nothing to post at")
+    -- NO LISTINGS wins over a HOLD that old prices would suggest.
+    NS.Data = function() return { flips = { flipRow(101, "Sold out", 100, 120, 150) } } end
+    equal(true, NS.Tabs.Sell()[1].verdict:find("NO LISTINGS", 1, true) ~= nil)
+    NS.Data = function() return nil end
+    GetTime = os.clock
+end)
+
+check("A dropped page request is retried, and a capped ladder still gives a price", function()
+    local clock = 12000000
+    GetTime = function() return clock end
+    state.sold = 31818
+    local ready, more = false, 0
+    C_AuctionHouse.IsThrottledMessageSystemReady = function() return ready end
+    C_AuctionHouse.HasFullCommoditySearchResults = function() return false end
+    C_AuctionHouse.RequestMoreCommoditySearchResults = function() more = more + 1 end
+    state.ladder = { { 102, 13 } }
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
+    equal(0, more, "the auction house was busy: no page request went out")
+    ready = true
+    local row = NS.Tabs.Sell()[1]
+    equal(false, (row.action()))
+    equal(1, more, "Post asked for the next page again")
+    equal(0, state.postCalls)
+    equal(false, (row.action()))
+    equal(1, more, "and not twice while that answer is on its way")
+    -- A ladder cut off at the local limit can never be whole. Its price still counts.
+    C_AuctionHouse.GetNumCommoditySearchResults = function() return 2500 end
+    C_AuctionHouse.GetCommoditySearchResultInfo = function(_, i) return { unitPrice = 100, quantity = 0 } end
+    clock = clock + 1000
+    events.COMMODITY_SEARCH_RESULTS_UPDATED(101)
+    equal(true, NS.Tabs.Sell()[1].action())
+    equal(100, state.lastUnitPrice)
+    C_AuctionHouse.IsThrottledMessageSystemReady = function() return true end
     GetTime = os.clock
 end)
 

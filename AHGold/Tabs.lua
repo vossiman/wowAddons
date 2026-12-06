@@ -241,25 +241,50 @@ local GREEN, RED, AMBER, GREY = "|cff65db88", "|cffff6666", "|cffffc952", "|cff9
 local BOOK_FRESH_SECONDS, BOOK_MAX_TIERS = 300, 2000
 local books = {}
 
+-- A request waits this long for its answer before the same question may be sent again.
+local REQUEST_RETRY_SECONDS = 4
+local pending, emptyAnswers = {}, {}
+
+local function ahReady()
+    local ah = C_AuctionHouse
+    return not ah.IsThrottledMessageSystemReady or ah.IsThrottledMessageSystemReady()
+end
+
+-- Asks for the next page of a ladder. A busy auction house leaves it to a later try.
+local function requestMore(id)
+    local ah = C_AuctionHouse
+    if not ah.RequestMoreCommoditySearchResults or not ahReady() then return false end
+    ah.RequestMoreCommoditySearchResults(id)
+    pending[id] = GetTime()
+    return true
+end
+
 function NS.CaptureBook(id)
     local ah = C_AuctionHouse
     if not id or not ah.GetNumCommoditySearchResults or not ah.GetCommoditySearchResultInfo then return end
+    pending[id] = nil
+    local reported = ah.GetNumCommoditySearchResults(id) or 0
     local tiers = {}
-    for i = 1, math.min(ah.GetNumCommoditySearchResults(id) or 0, BOOK_MAX_TIERS) do
+    for i = 1, math.min(reported, BOOK_MAX_TIERS) do
         local tier = ah.GetCommoditySearchResultInfo(id, i)
         if not tier or not tier.unitPrice or not tier.quantity then break end
         -- Own auctions are not competition.
         tiers[#tiers + 1] = { tier.unitPrice, math.max(tier.quantity - (tier.numOwnerItems or 0), 0) }
     end
-    -- The game sends the ladder in pages. Until the last one is in, counts above the loaded prices are unknown.
-    local reported = ah.GetNumCommoditySearchResults(id) or 0
-    -- An update can fire before the client holds the answer. That is not an empty market: leave it to a retry.
-    if #tiers == 0 and ah.HasSearchResults and ah.MakeItemKey and not ah.HasSearchResults(ah.MakeItemKey(id)) then return end
-    local whole = (not ah.HasFullCommoditySearchResults or ah.HasFullCommoditySearchResults(id)) and #tiers == reported
-    books[id] = { t = GetTime(), house = currentHouse(), tiers = tiers, whole = whole and true or false }
-    if not whole and #tiers < BOOK_MAX_TIERS and ah.RequestMoreCommoditySearchResults then
-        ah.RequestMoreCommoditySearchResults(id)
+    if #tiers == 0 then
+        -- An update can fire before the client holds the answer, and it is not certain that the game tells
+        -- that apart from an empty market. An answered search, or a second empty answer, settles it.
+        local answered = not ah.HasSearchResults or not ah.MakeItemKey or ah.HasSearchResults(ah.MakeItemKey(id))
+        emptyAnswers[id] = (emptyAnswers[id] or 0) + 1
+        if not answered and emptyAnswers[id] < 2 then return end
+    else
+        emptyAnswers[id] = nil
     end
+    -- The game sends the ladder in pages. Until the last one is in, counts above the loaded prices are unknown.
+    local whole = (not ah.HasFullCommoditySearchResults or ah.HasFullCommoditySearchResults(id)) and #tiers == reported
+    local capped = #tiers >= BOOK_MAX_TIERS
+    books[id] = { t = GetTime(), house = currentHouse(), tiers = tiers, whole = whole and true or false, capped = capped }
+    if not whole and not capped then requestMore(id) end
 end
 
 local function freshBook(id)
@@ -295,12 +320,26 @@ local function unitsBelow(book, price)
 end
 
 -- Asks the game for a commodity's price ladder. The answer arrives as an event a moment later.
-function NS.RequestBook(id)
+-- Returns true while an answer is on its way. `force` drops a remembered ladder first.
+function NS.RequestBook(id, force)
     local ah = C_AuctionHouse
-    if freshBook(id) or not ahOpen() or not ah.SendSearchQuery or not ah.MakeItemKey then return false end
-    if ah.IsThrottledMessageSystemReady and not ah.IsThrottledMessageSystemReady() then return false end
+    if not ahOpen() or not ah.SendSearchQuery or not ah.MakeItemKey then return false end
+    if force then books[id], pending[id], emptyAnswers[id] = nil, nil, nil end
+    local waited = pending[id] and GetTime() - pending[id]
+    if waited and waited >= 0 and waited < REQUEST_RETRY_SECONDS then return true end
+    local book = freshBook(id)
+    if book then
+        -- A ladder with pages missing asks for the next page. A whole one needs nothing.
+        return not book.whole and not book.capped and requestMore(id) or false
+    end
+    if not ahReady() then return false end
     ah.SendSearchQuery(ah.MakeItemKey(id), { { sortOrder = 0, reverseSort = false } }, false)
+    pending[id] = GetTime()
     return true
+end
+
+function NS.ForgetRequests()
+    pending = {}
 end
 
 -- The bank can only be read while its window is open, so its goods are remembered per character.
@@ -328,6 +367,7 @@ end
 NS.On("BANKFRAME_OPENED", function()
     bankOpen = true
     scanBank()
+    if NS.RefreshSell then NS.RefreshSell() end
 end)
 NS.On("BANKFRAME_CLOSED", function() bankOpen = false end)
 -- Forever can report no slots when the window opens and fill the tabs with this event.
@@ -371,7 +411,7 @@ local function postLevel(book, soldPerDay)
         below = below + tier[2]
     end
     -- Later pages only add dearer steps. Once the loaded stock exceeds the allowance, none of them can be chosen.
-    return price, ahead, settled or below > allowance
+    return price, ahead, settled or book.capped or below > allowance
 end
 
 -- The cheapest step that holds stock of other sellers. Own auctions cannot be bought.
@@ -415,8 +455,13 @@ function NS.Tabs.Sell()
                 left = string.format("%s x%d", name, count),
                 onSelect = function() NS.RequestBook(id) end }
             -- A price the Flip rule would buy at is a price not to sell at.
-            local hold = f and lowest <= f[5]
-            if p[P.VENDOR] >= price * NS.CUT then
+            local empty = nothingListed(id)
+            local hold = f and not empty and lowest <= f[5]
+            if empty then
+                row.verdict = AMBER .. "NO LISTINGS|r  set its price by hand"
+                row.right = AMBER .. "nobody is selling it|r" .. where
+                row.note = "The auction house has none on sale, so there is no price to match. Use the game's own Sell tab."
+            elseif p[P.VENDOR] >= price * NS.CUT then
                 row.sort = p[P.VENDOR] * count
                 row.verdict = GREY .. "VENDOR|r  worth more at a vendor"
                 row.right = "vendor it: " .. NS.Money(p[P.VENDOR] * count) .. where
@@ -427,10 +472,6 @@ function NS.Tabs.Sell()
                     row.verdict = AMBER .. "HOLD|r  " .. under .. "% under its normal price"
                     row.right = AMBER .. "hold|r  " .. NS.Money(lowest) .. ", normal " .. NS.Money(f[7]) .. where
                     row.note = "The price is in a dip that the Flip tab would buy. Wait, or Post anyway."
-                elseif nothingListed(id) then
-                    row.verdict = AMBER .. "NO LISTINGS|r  set its price by hand"
-                    row.right = AMBER .. "nobody is selling it|r" .. where
-                    row.note = "The auction house has none on sale, so there is no price to match. Use the game's own Sell tab."
                 else
                     row.verdict = GREEN .. "SELL|r  " .. NS.Money(price) .. " each"
                     row.right = NS.Money(price) .. " each = " .. NS.Money(price * count) .. where
@@ -454,6 +495,7 @@ function NS.Tabs.Sell()
                         -- The row was drawn from an earlier price. The rules are checked again on the price used now.
                         local unit, _, settled = postLevel(ladder, p[P.SOLD])
                         if not settled then
+                            NS.RequestBook(id) -- asks for the next page again in case the first request was dropped
                             return postFailed("the prices of " .. name .. " are still arriving, click Post again", true)
                         end
                         if p[P.VENDOR] >= unit * NS.CUT then
@@ -471,9 +513,12 @@ function NS.Tabs.Sell()
                 banked = banked + price * good.bank * NS.CUT
             end
             row.cells = {
-                { "Lowest now", NS.Money(lowest) .. "  " .. GREY .. source .. "|r" }, { "In bags", good.bags },
-                { "Post at", book and NS.Money(price) or "select to check" }, { "In bank", record and good.bank or "?" },
-                { "Cheaper units ahead", ahead or "select to check" }, { "All of it", NS.Money(price * count) },
+                { "Lowest now", empty and "none on sale" or (NS.Money(lowest) .. "  " .. GREY .. source .. "|r") },
+                { "In bags", good.bags },
+                { "Post at", empty and "set by hand" or (book and NS.Money(price) or "select to check") },
+                { "In bank", record and good.bank or "?" },
+                { "Cheaper units ahead", empty and 0 or ahead or "select to check" },
+                { "All of it", empty and "?" or NS.Money(price * count) },
                 { "Normal price", f and NS.Money(f[7]) or "?" }, { "Sold per day", p[P.SOLD] },
             }
             rows[#rows + 1] = row
@@ -507,6 +552,8 @@ local function searchFlip(itemID, fallbackName, target, forecast, stamp)
     local name = (getName and getName(itemID)) or fallbackName
     NS.SelectFlipPurchase(itemID, name, target, forecast, stamp)
     searchedItem, searchedName, browseReady, bookReady, browseFailed = itemID, name, false, false, false
+    -- A ladder remembered from minutes ago must not answer a new Search.
+    books[itemID], pending[itemID], emptyAnswers[itemID] = nil, nil, nil
     ah:SetDisplayMode(AuctionHouseFrameDisplayMode.Buy)
     local categories = ah.GetCategoriesList and ah:GetCategoriesList()
     if categories and categories.SetSelectedCategory then categories:SetSelectedCategory(nil) end
@@ -630,14 +677,14 @@ function NS.Tabs.Flip()
             range = NS.Money(price) .. " → " .. NS.Money(target) .. "   "
                 .. (quantity > 0 and (GREEN .. "+" .. NS.Money(profit) .. "|r for " .. quantity)
                     or (GREY .. "too dear for your gold|r"))
-            if slow then range = range .. "  " .. AMBER .. "slow|r" end
         end
         -- One warning, and only when history says a dip like this one stayed low for a day.
         local note = "Profit assumes every unit sells at the target, after the 5% cut."
         -- The outlook was built for the snapshot price, so it is judged against that price and says so.
         if NS.ValidForecast(f, 16, 21) and f[18] < ask then
-            note = AMBER .. string.format("At the snapshot price of %s, similar dips were still near %s a day later (%d cases).|r ",
-                NS.Money(ask), NS.Money(f[18]), f[16]) .. note
+            local warning = string.format("At the snapshot price of %s, similar dips were still near %s a day later (%d cases).",
+                NS.Money(ask), NS.Money(f[18]), f[16])
+            note = AMBER .. warning:gsub("|r", "|r" .. AMBER) .. "|r " .. note
         end
         local queue = "search to see"
         if ahead then

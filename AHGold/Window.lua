@@ -284,10 +284,12 @@ local function drawDetails(row)
     body:SetWidth(width)
     local text = ""
     if grid then
-        -- Under a table only the short note and Auctionator's remembered price remain, in grey.
+        -- Under a table only the short note and Auctionator's remembered price remain. Plain parts are grey,
+        -- and a part that brings its own colour keeps it.
         local reference = auctionatorReference(row.itemID)
-        text = (row.note or "") .. (reference and ((row.note and "\n" or "") .. reference) or "")
-        if text ~= "" then text = "|cff999999" .. text:gsub("|r", "|r|cff999999") .. "|r" end
+        local note = row.note or ""
+        if note ~= "" and note:sub(1, 2) ~= "|c" then note = "|cff999999" .. note .. "|r" end
+        text = note .. (reference and ((note ~= "" and "\n" or "") .. "|cff999999" .. reference .. "|r") or "")
     elseif row then
         text = (row.right or "") .. "\n\n" .. (row.tip or "")
     end
@@ -495,6 +497,7 @@ NS.On("AUCTION_HOUSE_BROWSE_FAILURE", function() NS.FlipBrowseFailed(); NS.Refre
 NS.On("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", updateFlipPrices)
 NS.On("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", updateFlipPrices)
 NS.On("AUCTION_HOUSE_CLOSED", function()
+    NS.ForgetRequests()
     NS.ClearFlipSearch()
     NS.CloseFlipLedger()
     Refresh()
